@@ -83,8 +83,9 @@ public class CyberNextDragon : MonsterCard, ICyberMonster, ICyberDevourStats
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
         var materials = NonCyberFieldMonsters();
+        var host = ChaosPhantomCopyService.ResolveEffectHost(this);
         if (materials.Count == 0
-            || !MonsterFieldService.CanPlaceOnFieldAfterRemoving(this, materials))
+            || !MonsterFieldService.CanPlaceOnFieldAfterRemoving(host, materials))
             return;
 
         _damageMaterialCountSnapshot = materials.Count;

@@ -47,6 +47,9 @@ internal static class MillenniumResolution
         return GetPreparedCount(host) ?? MillenniumSeries.CountTotal(host?.Owner);
     }
 
+    internal static decimal GetSummonAmount(CardModel card, int materialCount) =>
+        (decimal)GetCount(card) * materialCount;
+
     private static int? GetPreparedCount(CardModel card) =>
         card is not null && PreparedCounts.TryGetValue(card, out var prepared)
             && ReferenceEquals(prepared.Combat, card.Owner?.PlayerCombatState)

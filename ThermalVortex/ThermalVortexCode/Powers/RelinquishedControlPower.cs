@@ -5,16 +5,20 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
+using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Commands;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
-public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveListener
+public class RelinquishedControlPower : ThermalVortexPower
 {
     private static readonly Dictionary<CardModel, RelinquishedControlPower> Bindings =
         new(new ReferenceComparer<CardModel>());
     private CardModel _relinquished;
+    private CardModel _departedHost;
+    private Func<bool> _isCurrentHost;
+    private Func<bool> _queuedFieldDeath;
     private Creature _subscribedOwner;
     private int _synchronizing;
     private bool _resolvingDeath;
@@ -24,16 +28,18 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
     public override PowerType Type => PowerType.Debuff;
     public override PowerStackType StackType => PowerStackType.Single;
 
-    internal bool IsControlActive => _relinquished is not null && !_deathConfirmed;
+    internal bool IsControlActive => !_deathConfirmed && _isCurrentHost?.Invoke() == true;
 
     private bool HasSharedZeroHealthProtection => IsControlActive
-        && MonsterFieldService.IsOnField(_relinquished)
         && MonsterFieldHealthService.IsZeroHealthProtected(_relinquished);
 
     protected override void DeepCloneFields()
     {
         base.DeepCloneFields();
         _relinquished = null;
+        _departedHost = null;
+        _isCurrentHost = null;
+        _queuedFieldDeath = null;
         _subscribedOwner = null;
         _synchronizing = 0;
         _resolvingDeath = false;
@@ -41,29 +47,71 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
         _deathConfirmed = false;
     }
 
-    internal async Task BindAsync(CardModel relinquished)
+    internal static async Task<bool> TryBind(PlayerChoiceContext ctx, CardModel host, Creature target, int turns)
     {
-        if (relinquished is null || Owner is null)
-            return;
+        var isCurrentHost = MonsterFieldHealthService.CaptureFieldIncarnation(host);
+        var applier = host?.Owner?.Creature;
+        var combat = applier?.CombatState;
+        bool IsValid() => isCurrentHost()
+            && combat is not null
+            && applier.IsAlive
+            && ReferenceEquals(applier.CombatState, combat)
+            && ReferenceEquals(target?.CombatState, combat)
+            && target?.IsHittable == true
+            && CombatManager.Instance?.IsOverOrEnding != true
+            && Relinquished.IsMinion(target);
+        if (turns <= 0 || !IsValid())
+            return false;
 
-        if (Bindings.TryGetValue(relinquished, out var previous) && !ReferenceEquals(previous, this))
-            await ReleaseForCopyReset(relinquished);
+        if (Bindings.TryGetValue(host, out var previous) && !ReferenceEquals(previous.Owner, target))
+        {
+            await ReleaseForCopyReset(host);
+            if (!IsValid())
+                return false;
+        }
 
-        // A Single power can be reapplied to the same enemy by another monster.
-        // The old body keeps its final health, but no longer owns this life pool.
+        var existing = target.GetPower<RelinquishedControlPower>();
+        var previousHost = existing?._relinquished;
+        var previousAmount = existing?.Amount ?? 0;
+        var power = await ThermalVortexCommandCompat.ApplyPower<RelinquishedControlPower>(
+            ctx, target, turns, applier, host, false);
+        if (power is null || !ReferenceEquals(target.GetPower<RelinquishedControlPower>(), power)
+            || !ReferenceEquals(power._relinquished, previousHost))
+            return false;
+
+        var duration = Math.Min(turns, power.Amount - previousAmount);
+        if (duration <= 0)
+            return false;
+        if (!IsValid())
+        {
+            if (ReferenceEquals(power, existing))
+                power.SetAmount(previousAmount, true);
+            else
+                await PowerCmd.Remove(power);
+            return false;
+        }
+
+        // Native reapplication adds to the old amount. Only the new
+        // application belongs to the new controller's duration.
+        power.Bind(host, isCurrentHost, duration);
+        return power.IsControlActive && ReferenceEquals(power._relinquished, host);
+    }
+
+    private void Bind(CardModel host, Func<bool> isCurrentHost, int duration)
+    {
         Detach();
-        _relinquished = relinquished;
+        _relinquished = host;
+        _isCurrentHost = isCurrentHost;
         _deathConfirmed = false;
-        Bindings[relinquished] = this;
+        _nativeDeathInProgress = false;
+        Bindings[host] = this;
         _subscribedOwner = Owner;
         _subscribedOwner.CurrentHpChanged += OnEnemyHealthChanged;
         _subscribedOwner.MaxHpChanged += OnEnemyHealthChanged;
         _subscribedOwner.Died += OnEnemyDied;
+        SetAmount(duration, true);
         SynchronizeFromEnemy();
     }
-
-    internal bool IsBoundTo(CardModel relinquished) =>
-        ReferenceEquals(_relinquished, relinquished);
 
     internal static bool HasSharedHealth(CardModel card) =>
         card is not null && Bindings.TryGetValue(card, out var power) && power.IsControlActive;
@@ -79,6 +127,15 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
     {
         if (card is not null && Bindings.TryGetValue(card, out var power))
             power.Detach();
+    }
+
+    internal static void RecordFieldDeparture(CardModel card)
+    {
+        if (card is null || !Bindings.TryGetValue(card, out var power))
+            return;
+
+        power.Detach();
+        power._departedHost = card;
     }
 
     internal static async Task ReleaseForCopyReset(CardModel card)
@@ -100,46 +157,52 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
         return true;
     }
 
-    internal static void SynchronizeFromMonster(CardModel card, int currentHp, int maxHp)
+    internal static Creature SynchronizeFromMonster(CardModel card, int currentHp, int maxHp)
     {
         if (card is null || !Bindings.TryGetValue(card, out var power)
             || !power.IsControlActive || power._synchronizing > 0)
-            return;
+            return null;
 
+        var enemy = power.Owner;
+        var hpBefore = enemy.CurrentHp;
         power._synchronizing++;
         try
         {
             // This is the other display of one life pool, not another damage or
             // healing command. Native HP events refresh its UI without a second
             // block, damage modifier, or healing-trigger resolution.
-            power.Owner.SetMaxHpInternal(Math.Max(0, maxHp));
-            power.Owner.SetCurrentHpInternal(Math.Clamp(currentHp, 0, power.Owner.MaxHp));
+            enemy.SetMaxHpInternal(Math.Max(0, maxHp));
+            enemy.SetCurrentHpInternal(Math.Clamp(currentHp, 0, enemy.MaxHp));
         }
         finally
         {
             power._synchronizing--;
         }
         power.SynchronizeFromEnemy();
+        return enemy.CurrentHp < hpBefore ? enemy : null;
     }
 
-    internal static Task ResolveSharedDeath(CardModel card) =>
+    internal static Task ResolveSharedDeath(CardModel card, bool fieldDeathIsQueued = false) =>
         card is not null && Bindings.TryGetValue(card, out var power)
-            ? power.ResolveSharedDeath()
+            ? power.ResolveSharedDeath(fieldDeathIsQueued)
             : Task.CompletedTask;
 
-    private async Task ResolveSharedDeath()
+    private async Task ResolveSharedDeath(bool fieldDeathIsQueued = false)
     {
         if (!IsControlActive || Owner?.CurrentHp > 0 || Owner?.CombatState is null
             || HasSharedZeroHealthProtection || _resolvingDeath || _nativeDeathInProgress)
             return;
 
         _resolvingDeath = true;
+        if (fieldDeathIsQueued)
+            _queuedFieldDeath = _isCurrentHost;
         try
         {
             await CreatureCmd.Kill(Owner, false);
         }
         finally
         {
+            _queuedFieldDeath = null;
             _resolvingDeath = false;
             _nativeDeathInProgress = false;
         }
@@ -193,6 +256,8 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
             && ReferenceEquals(bound, this))
             Bindings.Remove(_relinquished);
         _relinquished = null;
+        _departedHost = null;
+        _isCurrentHost = null;
     }
 
     public override Task BeforeDeath(Creature creature)
@@ -226,11 +291,12 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
         return Task.CompletedTask;
     }
 
-    public async Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
+    public override async Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
     {
-        if (_relinquished is null || !ReferenceEquals(leaveEvent.Card, _relinquished))
+        if (!ReferenceEquals(card, _departedHost) || oldPileType != MonsterFieldPile.FieldPileType)
             return;
 
+        _departedHost = null;
         Flash();
         await PowerCmd.Remove(this);
     }
@@ -254,8 +320,12 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
 
         _deathConfirmed = true;
         var relinquished = _relinquished;
+        var isCurrentHost = _isCurrentHost;
+        var fieldDeathIsQueued = ReferenceEquals(isCurrentHost, _queuedFieldDeath);
         Detach();
-        if (relinquished is null || !MonsterFieldService.IsOnField(relinquished))
+        // When damage originated on the field, its caller owns the field
+        // departure and its reason. The enemy's mirror death must not replace it.
+        if (fieldDeathIsQueued || isCurrentHost?.Invoke() != true)
             return;
 
         Flash();
@@ -268,7 +338,7 @@ public class RelinquishedControlPower : ThermalVortexPower, IMonsterFieldLeaveLi
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
     {
-        if (!IsControlActive || !MonsterFieldService.IsOnField(_relinquished))
+        if (!IsControlActive)
         {
             await PowerCmd.Remove(this);
             return;

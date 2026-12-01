@@ -1,4 +1,5 @@
 using System.Globalization;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -158,25 +159,13 @@ internal static class CardEffectPreviewValues
                 break;
 
             case EvilExodia evil:
-                values.Remove("Damage");
-                if (TryGetMaterialCount(evil, state, out var evilMaterials))
-                {
-                    var count = MillenniumResolution.GetCount(state.SourceCard);
-                    values["Materials"] = evilMaterials;
-                    values["Count"] = count;
-                    values["Damage"] = PreviewDamage(card, target, (decimal)count * evilMaterials, ValueProp.Unpowered);
-                }
+                AddMillenniumSummonPreview(evil, state, values, "Damage",
+                    amount => PreviewDamage(card, target, amount, ValueProp.Unpowered));
                 break;
 
             case ExodiaGuardian guardian:
-                values.Remove("Block");
-                if (TryGetMaterialCount(guardian, state, out var guardianMaterials))
-                {
-                    var count = MillenniumResolution.GetCount(state.SourceCard);
-                    values["Materials"] = guardianMaterials;
-                    values["Count"] = count;
-                    values["Block"] = PreviewBlock(card, (decimal)count * guardianMaterials, ValueProp.Unpowered);
-                }
+                AddMillenniumSummonPreview(guardian, state, values, "Block",
+                    amount => PreviewBlock(card, amount, ValueProp.Unpowered));
                 break;
 
             case CyberEndDragon end:
@@ -254,6 +243,27 @@ internal static class CardEffectPreviewValues
 
     private static int FormulaUnit(CardModel card) => card.DynamicVars.ExtraDamage.IntValue;
 
+    private static void AddMillenniumSummonPreview(
+        XyzMonsterCard card,
+        CardEffectPreviewState state,
+        IDictionary<string, decimal> values,
+        string name,
+        Func<decimal, decimal> modify)
+    {
+        values.Remove(name);
+        var count = MillenniumResolution.GetCount(card);
+        var hasMaterials = TryGetMaterialCount(card, state, out var materials);
+        if (hasMaterials)
+            values["Materials"] = materials;
+
+        if (count > 0 && !hasMaterials)
+            return;
+
+        values["Count"] = count;
+        var amount = MillenniumResolution.GetSummonAmount(card, materials);
+        values[name] = amount > 0 ? modify(amount) : 0;
+    }
+
     private static decimal PreviewBlock(CardModel card, decimal baseBlock, ValueProp props)
     {
         var owner = card?.Owner?.Creature;
@@ -275,12 +285,16 @@ internal static class CardEffectPreviewValues
         CardModel card,
         Creature target,
         decimal baseDamage,
-        ValueProp props = ValueProp.Move) =>
-        Hook.ModifyDamage(
-            card.Owner.RunState,
-            card.Owner.Creature.CombatState,
+        ValueProp props = ValueProp.Move)
+    {
+        var runState = card.Owner.RunState;
+        var dealer = card.Owner.Creature;
+        var combatState = dealer.CombatState;
+        var damage = Hook.ModifyDamage(
+            runState,
+            combatState,
             target,
-            card.Owner.Creature,
+            dealer,
             baseDamage,
             props,
             card,
@@ -290,6 +304,13 @@ internal static class CardEffectPreviewValues
                 ? CardPreviewMode.MultiCreatureTargeting
                 : CardPreviewMode.Normal,
             out _);
+
+        if (target is null)
+            return damage;
+
+        return CreatureCmd.GetDamageResultsPreview(runState, combatState, target, damage, props, dealer, card)
+            .Sum(result => result.TotalDamage + result.OverkillDamage);
+    }
 
     private static bool TryGetMaterialCount(XyzMonsterCard card, CardEffectPreviewState state, out int count)
     {

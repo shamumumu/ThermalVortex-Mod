@@ -14,7 +14,9 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.Relics;
 using ThermalVortex.ThermalVortexCode.RewardPools;
@@ -66,17 +68,21 @@ internal static class ExtraDeckMerchantPatch
 
         const float nativeHoverScale = 0.8f;
         const float bottomMargin = 20f;
-        var removalScale = MathF.Sqrt(0.5f);
+        var preferredRemovalScale = MathF.Sqrt(0.5f);
         var controls = hitbox.GetRect().Merge(cost.GetRect());
         var origin = removal.Position + controls.Position * removal.Scale;
         var bounds = controls.Merge(art.Transform * art.GetRect());
-        // Grow the service column downward to keep clear of the card above it.
-        var rowHeight = MathF.Min(bounds.Size.Y * nativeHoverScale * removalScale,
-            (rug.Size.Y - origin.Y - bottomMargin) / 2f);
+        // If the rug has no measured space yet, divide the removal slot's original space.
+        var compactRowHeight = controls.Size.Y * removal.Scale.Y / 2f;
+        var availableRowHeight = (rug.Size.Y - origin.Y - bottomMargin) / 2f;
+        var rowHeight = MathF.Min(bounds.Size.Y * nativeHoverScale * preferredRemovalScale,
+            MathF.Max(compactRowHeight, availableRowHeight));
         var rowSize = new Vector2(controls.Size.X * removal.Scale.X, rowHeight);
         if (rowSize.X <= 0 || rowSize.Y <= 0)
             return;
 
+        var removalScale = MathF.Min(preferredRemovalScale,
+            MathF.Min(rowSize.X / bounds.Size.X, rowSize.Y / bounds.Size.Y) / nativeHoverScale);
         var upper = new Control
         {
             Name = "ThermalVortexCardRemovalRow",
@@ -118,10 +124,13 @@ internal static class ExtraDeckMerchantPatch
 
     [HarmonyPostfix]
     [HarmonyPatch(typeof(NMerchantInventory), nameof(NMerchantInventory.Close))]
-    private static void ClearRemovalTipOnClose(NMerchantInventory __instance)
+    private static void ClearServiceTipsOnClose(NMerchantInventory __instance)
     {
         if (Slots.TryGetValue(__instance, out var slots))
+        {
             NHoverTipSet.Remove(slots.Removal);
+            NHoverTipSet.Remove(slots.Pack);
+        }
     }
 
     [HarmonyPostfix]
@@ -211,13 +220,15 @@ internal sealed class ExtraDeckPackMerchantEntry : MerchantEntry
         if (_offers.Count == 0)
             return (false, 0);
 
-        var chosen = await ExtraDeckPacks.Choose(Player, _offers);
-        if (chosen is null
+        var reward = new CardReward(
+            _offers, CardCreationSource.Shop, Player, CardCreationOptions.ForRoom(Player, _room.RoomType));
+        var (chosen, sacrifice) = await ExtraDeckPacks.ChooseOption(Player, _offers, reward);
+        if ((chosen is null && sacrifice is null)
             || _sold
             || !ReferenceEquals(Player.RunState.CurrentRoom, _room)
             || !ReferenceEquals(Player.GetRelic<ThermalVortexCore>(), _core)
             || (!ignoreCost && Player.Gold < cost)
-            || !_core.TryGrantOwnedExtraDeckCard(chosen))
+            || (chosen is not null && !_core.TryGrantOwnedExtraDeckCard(chosen)))
         {
             return (false, 0);
         }
@@ -228,6 +239,8 @@ internal sealed class ExtraDeckPackMerchantEntry : MerchantEntry
             _core.ExtraDeckPackPurchasesSave++;
         if (cost > 0)
             await PlayerCmd.LoseGold(cost, Player, GoldLossType.Spent);
+        if (sacrifice is not null)
+            await sacrifice();
         return (true, cost);
     }
 
@@ -244,12 +257,14 @@ internal sealed partial class ExtraDeckPackMerchantSlot : NMerchantSlot
     private const string Art = "charui/extra_deck_pack.png";
     private const string GoldArt = "res://images/atlases/ui_atlas.sprites/top_bar/top_bar_gold.tres";
     private const string MerchantFont = "res://themes/kreon_bold_glyph_space_two.tres";
+    private const float TitleHeight = 26f;
     private const float PriceHeight = 26f;
     private const float ContentInset = 8f;
 
     private ExtraDeckPackMerchantEntry _entry;
     private Control _visual;
     private TextureRect _packArt;
+    private Label _title;
     private HBoxContainer _priceRow;
     private MegaLabel _price;
     private Label _soldOut;
@@ -278,10 +293,11 @@ internal sealed partial class ExtraDeckPackMerchantSlot : NMerchantSlot
         _visual = new Control { Name = "Visual", Size = Size, MouseFilter = MouseFilterEnum.Ignore };
         AddChild(_visual);
         var priceTop = Size.Y - PriceHeight - ContentInset;
-        var iconSize = MathF.Max(0f, MathF.Min(Size.X - 2f * ContentInset, priceTop - ContentInset));
+        var titleTop = priceTop - TitleHeight;
+        var iconSize = MathF.Max(0f, MathF.Min(Size.X - 2f * ContentInset, titleTop - ContentInset));
         _packArt = new TextureRect
         {
-            Position = new Vector2((Size.X - iconSize) / 2f, (priceTop - iconSize) / 2f),
+            Position = new Vector2((Size.X - iconSize) / 2f, (titleTop + ContentInset - iconSize) / 2f),
             Size = new Vector2(iconSize, iconSize),
             Texture = ResourceLoader.Exists(iconPath) ? ResourceLoader.Load<Texture2D>(iconPath) : null,
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
@@ -289,6 +305,16 @@ internal sealed partial class ExtraDeckPackMerchantSlot : NMerchantSlot
             MouseFilter = MouseFilterEnum.Ignore
         };
         _visual.AddChild(_packArt);
+
+        _title = new Label
+        {
+            Name = "PackTitle",
+            Text = Text("title").GetFormattedText(),
+            Position = new Vector2(0f, titleTop),
+            Size = new Vector2(Size.X, TitleHeight)
+        };
+        StyleLabel(_title, font, 20);
+        _visual.AddChild(_title);
 
         _priceRow = new HBoxContainer
         {
@@ -358,6 +384,7 @@ internal sealed partial class ExtraDeckPackMerchantSlot : NMerchantSlot
         _priceRow.Visible = stocked;
         _soldOut.Visible = !stocked;
         _packArt.Modulate = stocked ? Colors.White : SoldOut;
+        _title.Modulate = stocked ? Colors.White : SoldOut;
         FocusMode = stocked ? FocusModeEnum.All : FocusModeEnum.None;
         Hitbox.MouseFilter = stocked ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
         if (stocked)
@@ -377,8 +404,9 @@ internal sealed partial class ExtraDeckPackMerchantSlot : NMerchantSlot
             return;
 
         var tip = new HoverTip(Text("title"), Text("description"), null);
+        var bounds = GetHoveredHitboxGlobalRect();
         NHoverTipSet.CreateAndShow(this, tip, HoverTipAlignment.None)
-            ?.SetAlignment(GetHoveredHitboxGlobalRect(), HoverTipAlignment.Left);
+            ?.SetAlignmentBelow(new Vector2(bounds.Position.X, bounds.End.Y + 4f));
     }
 
     private static LocString Text(string key) => new("static_hover_tips", $"THERMALVORTEX-EXTRA_DECK_PACK.{key}");

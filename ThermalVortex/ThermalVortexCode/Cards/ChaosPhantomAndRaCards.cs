@@ -39,6 +39,7 @@ public class ChaosPhantom : MonsterCard,
     private HashSet<CardKeyword> _keywordsBeforeCopy;
     private long _copyGeneration;
     private bool _copyEnteredField;
+    private bool _copyHadPlayTarget;
     private bool _inspectionShowsCopy;
     private MonsterFieldHealth? _inspectionHealth;
     private CopyLeaveScope _leavingCopy;
@@ -58,60 +59,121 @@ public class ChaosPhantom : MonsterCard,
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || CardSelectionHelper.DiscardPileMonsters(Owner)
-            .Any(card => !ReferenceEquals(card, this)
-                && (card is not ChaosPhantom phantom || phantom._copiedState is not null)));
+        base.IsPlayable && (TryGetOwner() is null || CanCopyFromDiscard());
+
+    internal bool CanCopyFromDiscard() => GetCopyCandidates().Any();
+
+    private IReadOnlyList<CardModel> GetCopyCandidates(HashSet<CardModel> visited = null)
+    {
+        var candidates = CardSelectionHelper.DiscardPileMonsters(TryGetOwner())
+            .Where(card => !ReferenceEquals(card, this) && visited?.Contains(card) != true)
+            .ToList();
+        // An unformed Phantom can lead to another choice, but only if a
+        // concrete source remains after following that chain.
+        return candidates.Any(HasCopySource) ? candidates : [];
+    }
+
+    private static bool HasCopySource(CardModel card) =>
+        card is not ChaosPhantom phantom || phantom._copiedState?.EffectSource is not null;
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
+    {
+        var isCombatValid = MonsterFieldService.CaptureMaterialUseValidity(Owner);
+        if (!isCombatValid() || play.ResultPile != MonsterFieldPile.FieldPileType)
+            return;
+
+        var hasRoom = play.IsFirstInSeries
+            ? MonsterFieldService.CanPlaceOnField(this)
+            : !MonsterFieldService.IsFull(Owner);
+        var selected = hasRoom ? await ChooseCopySource(ctx) : null;
+        if (selected is null || !isCombatValid())
+        {
+            if (play.IsFirstInSeries && isCombatValid())
+                await ResolveFailedCopy(ctx);
+            return;
+        }
+
+        // The native wrapper uses this same card for all replay indices, then
+        // moves the original to its result pile. A replay needs its own form
+        // before executing source effects that reference the physical host.
+        var host = play.IsFirstInSeries ? this : CloneMonsterForReplay() as ChaosPhantom;
+        if (host is null)
+            return;
+
+        var keepCopy = false;
+        var entered = false;
+        void MarkEntered(MonsterFieldEnterEvent enterEvent)
+        {
+            if (ReferenceEquals(enterEvent.Card, host))
+                entered = true;
+        }
+
+        if (!play.IsFirstInSeries)
+            MonsterFieldEventService.MonsterEnteredVisual += MarkEntered;
+        try
+        {
+            bool CanStartCopy() => isCombatValid()
+                && CardSelectionHelper.IsCurrentPileCard(Owner, selected, PileType.Discard);
+
+            if (!CanStartCopy() || !MonsterFieldService.CanPlaceOnField(host))
+                return;
+
+            // Own the slot before the copied effect can use materials, find
+            // linked monsters or attempt a summon on the snapshot.
+            MonsterFieldService.MarkPending(host);
+            await RelinquishedControlPower.ReleaseForCopyReset(host);
+            host.CopyAttributes(selected);
+            await PhoenixRevivalPower.Synchronize(ctx, Owner);
+            if (host._copiedState?.EffectSource is not { } effectSource || !CanStartCopy())
+                return;
+
+            if (!await ChaosPhantomCopyService.Resolve(ctx, host, effectSource, play, CanStartCopy)
+                || !isCombatValid() || !MonsterFieldService.CanPlaceOnField(host))
+                return;
+
+            keepCopy = play.IsFirstInSeries
+                ? MonsterFieldService.IsPending(host) && host.Pile?.Type == PileType.Play
+                : await MonsterFieldService.SpecialSummon(ctx, host, this);
+        }
+        finally
+        {
+            if (!play.IsFirstInSeries)
+                MonsterFieldEventService.MonsterEnteredVisual -= MarkEntered;
+
+            if (!keepCopy && !entered && !MonsterFieldService.IsOnField(host))
+            {
+                await RelinquishedControlPower.ReleaseForCopyReset(host);
+                host.ClearCopiedState(host._copyGeneration);
+                await PhoenixRevivalPower.Synchronize(ctx, Owner);
+                if (!play.IsFirstInSeries)
+                    await EffectTargeting.RemoveUncommittedTransientCard(host);
+                else if (isCombatValid())
+                    await host.ResolveFailedCopy(ctx);
+            }
+        }
+    }
+
+    private async Task<CardModel> ChooseCopySource(PlayerChoiceContext ctx)
     {
         var owner = Owner;
         var visited = new HashSet<CardModel>(new ReferenceComparer<CardModel>()) { this };
         CardModel selected;
         while (true)
         {
-            var candidates = CardSelectionHelper.DiscardPileMonsters(owner)
-                .Where(card => !visited.Contains(card)).ToList();
+            var candidates = GetCopyCandidates(visited);
             selected = await CardSelectionHelper.ChooseOne(
                 ctx, owner, candidates, "THERMALVORTEX-CHAOS_PHANTOM.selectionPrompt", false);
             if (selected is null
                 || !visited.Add(selected)
                 || !CardSelectionHelper.IsCurrentPileCard(owner, selected, PileType.Discard))
-            {
-                await ResolveFailedCopy(ctx);
-                return;
-            }
+                return null;
 
-            if (selected is not ChaosPhantom { _copiedState: null })
+            if (HasCopySource(selected))
                 break;
         }
 
-        if (visited.Any(card => !ReferenceEquals(card, this)
-            && !CardSelectionHelper.IsCurrentPileCard(owner, card, PileType.Discard)))
-        {
-            await ResolveFailedCopy(ctx);
-            return;
-        }
-
-        var generation = _copyGeneration + 1;
-        var summoned = false;
-        try
-        {
-            await RelinquishedControlPower.ReleaseForCopyReset(this);
-            generation = CopyAttributes(selected);
-            await PhoenixRevivalPower.Synchronize(ctx, Owner);
-            summoned = _copiedState is not null && await ChaosPhantomCopyService.Resolve(
-                ctx, this, _copiedState.EffectSource, play);
-        }
-        finally
-        {
-            if (!summoned)
-            {
-                await RelinquishedControlPower.ReleaseForCopyReset(this);
-                ClearCopiedState(generation);
-                await PhoenixRevivalPower.Synchronize(ctx, Owner);
-                await ResolveFailedCopy(ctx);
-            }
-        }
+        return visited.Any(card => !ReferenceEquals(card, this)
+            && !CardSelectionHelper.IsCurrentPileCard(owner, card, PileType.Discard)) ? null : selected;
     }
 
     private async Task ResolveFailedCopy(PlayerChoiceContext ctx)
@@ -196,7 +258,7 @@ public class ChaosPhantom : MonsterCard,
             return;
 
         _copyEnteredField = true;
-        await _copiedState.AfterSummoned(ctx, this);
+        await _copiedState.AfterSummoned(ctx, this, _copyHadPlayTarget);
         await PhoenixRevivalPower.Synchronize(ctx, Owner);
     }
 
@@ -268,8 +330,7 @@ public class ChaosPhantom : MonsterCard,
     internal void SetCompleteCopyMaxHp(int maxHp) =>
         _copiedMaxHp = Math.Max(1, maxHp);
 
-    internal Task ResolveCopiedSummon(CardPlay play, bool showManualSummonVfx) =>
-        ResolveMonsterSummon(play, showManualSummonVfx);
+    internal void SetCopiedPlayTarget(bool hasTarget) => _copyHadPlayTarget = hasTarget;
 
     internal ChaosPhantomCopyState CloneCompleteCopyState() => _copiedState?.Clone();
 
@@ -353,7 +414,7 @@ public class ChaosPhantom : MonsterCard,
         && !IsCopyLeaving(state)
         && MonsterFieldService.IsOnField(this);
 
-    private long CopyAttributes(CardModel selected)
+    private void CopyAttributes(CardModel selected)
     {
         RelinquishedControlPower.DetachForCopyReset(this);
         var previous = _copiedState;
@@ -365,6 +426,7 @@ public class ChaosPhantom : MonsterCard,
 
         _copyGeneration++;
         _copyEnteredField = false;
+        _copyHadPlayTarget = false;
         _inspectionShowsCopy = false;
         _inspectionHealth = null;
         var copied = _copiedState?.EffectSource ?? selected;
@@ -381,7 +443,6 @@ public class ChaosPhantom : MonsterCard,
 
         var effectiveMaxHp = MonsterFieldHealthService.GetInitialMaxHp(this);
         MonsterFieldHealthService.SetHealth(this, effectiveMaxHp, effectiveMaxHp);
-        return _copyGeneration;
     }
 
     private void ClearCopiedState(long generation)
@@ -397,6 +458,7 @@ public class ChaosPhantom : MonsterCard,
         _copiedTargetType = null;
         _copiedTitle = null;
         _copyEnteredField = false;
+        _copyHadPlayTarget = false;
         _inspectionShowsCopy = false;
         _inspectionHealth = null;
         _copyGeneration++;
@@ -518,14 +580,19 @@ internal static class ChaosPhantomCopyService
         PlayerChoiceContext ctx,
         ChaosPhantom host,
         CardModel selected,
-        CardPlay play)
+        CardPlay play,
+        Func<bool> isOperationValid)
     {
-        if (host?.Owner is null || selected is null)
+        var target = await EffectTargeting.ResolveForAutoPlay(
+            ctx, host.Owner, selected, play.Target, isOperationValid);
+        if (!isOperationValid())
             return false;
 
-        var target = await EffectTargeting.ResolveForAutoPlay(ctx, host.Owner, selected, play.Target);
+        // The host already owns its slot. A source with no legal target has
+        // no targeted play effect, but still supplies its form and field rules.
+        host.SetCopiedPlayTarget(target is not null);
         if (target is null)
-            return false;
+            return true;
 
         var copiedPlay = new CardPlay
         {
@@ -535,19 +602,13 @@ internal static class ChaosPhantomCopyService
             ResultPile = play.ResultPile,
             Resources = play.Resources,
             IsAutoPlay = play.IsAutoPlay,
-            PlayIndex = play.PlayIndex,
-            PlayCount = play.PlayCount
+            PlayIndex = 0,
+            PlayCount = 1
         };
         var execution = new CopyExecutionScope(host, selected, CurrentExecution.Value);
         CurrentExecution.Value = execution;
         try
         {
-            if (selected is not MonsterCard)
-            {
-                execution.SummonRequested = true;
-                await host.ResolveCopiedSummon(copiedPlay, showManualSummonVfx: false);
-            }
-
             var invocation = CardOnPlay?.Invoke(selected, [ctx, copiedPlay]) as Task;
             if (invocation is not null)
                 await invocation;
@@ -561,23 +622,11 @@ internal static class ChaosPhantomCopyService
             CurrentExecution.Value = execution.Previous;
         }
 
-        return execution.SummonRequested;
-    }
-
-    internal static async Task<bool> TryResolveCopiedMonsterSummon(
-        CardModel card, CardPlay play, bool showManualSummonVfx)
-    {
-        var execution = CurrentExecution.Value;
-        if (execution is null || !ReferenceEquals(execution.Card, card))
-            return false;
-
-        if (execution.SummonRequested)
-            return true;
-
-        execution.SummonRequested = true;
-        await execution.Host.ResolveCopiedSummon(play, showManualSummonVfx);
         return true;
     }
+
+    internal static bool IsResolvingCopiedSource(CardModel card) =>
+        CurrentExecution.Value is { } execution && ReferenceEquals(execution.Card, card);
 
     internal static CardModel ResolveEffectHost(CardModel card)
     {
@@ -595,7 +644,6 @@ internal static class ChaosPhantomCopyService
         internal ChaosPhantom Host { get; } = host;
         internal CardModel Card { get; } = card;
         internal CopyExecutionScope Previous { get; } = previous;
-        internal bool SummonRequested { get; set; }
     }
 }
 
@@ -761,7 +809,7 @@ internal sealed class ChaosPhantomCopyState
             ctx, host, _effects.Concat(CyberDevourState.GetOwnInheritedEffects(host)),
             () => host.IsActiveCompleteCopy(this));
 
-    internal async Task AfterSummoned(PlayerChoiceContext ctx, ChaosPhantom host)
+    internal async Task AfterSummoned(PlayerChoiceContext ctx, ChaosPhantom host, bool hadPlayTarget)
     {
         if (!host.IsActiveCompleteCopy(this))
             return;
@@ -776,6 +824,7 @@ internal sealed class ChaosPhantomCopyState
 
         if (host.IsActiveCompleteCopy(this)
             && _delegateNativeLifecycle
+            && (hadPlayTarget || !_effectSource.TargetType.IsSingleTarget())
             && _effectSource is IMonsterFieldEnterResolvedListener listener)
         {
             await listener.AfterMonsterEnteredFieldResolved(

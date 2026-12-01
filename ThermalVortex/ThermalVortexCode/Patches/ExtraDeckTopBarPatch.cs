@@ -691,6 +691,8 @@ internal static class ExtraDeckTopBarUi
         button.SetMeta(
             kind == VirtualPileKind.RewardPool ? RewardPoolButtonMeta : ExtraDeckButtonMeta,
             true);
+        // The virtual button has no hotkey. Its cloned indicator cannot resolve scene-unique children.
+        FreeDetachedNode(button.GetNodeOrNull<NHotkeyIcon>("HotkeyIcon"));
         ConfigureVirtualPileIcon(kind, button);
     }
 

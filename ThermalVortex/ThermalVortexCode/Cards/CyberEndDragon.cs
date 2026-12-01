@@ -1,5 +1,4 @@
 using BaseLib.Utils;
-using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using ThermalVortex.ThermalVortexCode.Extensions;
@@ -53,11 +52,7 @@ public class CyberEndDragon : XyzMonsterCard, ICyberMonster, ICyberDevourStats
         var enemies = Owner.Creature.CombatState.HittableEnemies.Where(enemy => !enemy.IsDead).ToList();
         using var output = CyberWeldingPower.BeginLifeLossOutput(this, hpLoss, enemies);
         var modifiedHpLoss = CyberWeldingPower.ScaleLifeLoss(this, hpLoss);
-        foreach (var enemy in enemies)
-        {
-            ThermalVortexCombatVfx.PlayImpact(enemy);
-            await CreatureCmd.SetCurrentHp(enemy, Math.Max(0, enemy.CurrentHp - modifiedHpLoss));
-        }
+        await ThermalVortexCombatVfx.LifeLossDamageAsync(ctx, this, play, enemies, modifiedHpLoss);
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();

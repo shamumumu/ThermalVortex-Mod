@@ -1,5 +1,4 @@
 using BaseLib.Utils;
-using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
@@ -67,13 +66,7 @@ public class CrushCardVirus : MainDeckCard
         await MonsterFieldHealthService.DamageMonsters(
             ctx, selectedMonsters, hpLoss, this, MonsterFieldLeaveReason.FieldClear);
 
-        foreach (var enemy in enemies)
-        {
-            if (enemy.IsDead)
-                continue;
-            ThermalVortexCombatVfx.PlayImpact(enemy);
-            await CreatureCmd.SetCurrentHp(enemy, Math.Max(0, enemy.CurrentHp - hpLoss));
-        }
+        await ThermalVortexCombatVfx.LifeLossDamageAsync(ctx, this, play, enemies, hpLoss);
     }
 
     internal static int GetMaximumHealthTotal(IEnumerable<CardModel> monsters) =>

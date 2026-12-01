@@ -297,12 +297,10 @@ internal static class MonsterFieldUi
 
 internal sealed class MonsterFieldUiState : IDisposable
 {
-    private const int MaxColumns = 3;
-    private const float BaseGap = 8f;
-    private const float SafeLeft = 24f;
+    private const int BaseGap = 8;
+    private const float SafeRightInset = 24f;
     private const float SafeTop = 150f;
     private const float SafeBottomInset = 330f;
-    private const float PlayerGap = 28f;
     private const float MinimumScale = 0.68f;
     private const float FieldAnchorLeft = 80f;
     private const float FieldAnchorTop = 225f;
@@ -343,9 +341,7 @@ internal sealed class MonsterFieldUiState : IDisposable
     private int _lastCapacity = -1;
     private int _lastSlotCount = -1;
     private Vector2 _lastViewportSize = Vector2.Zero;
-    private Vector2 _currentRootSize = Vector2.Zero;
-    private Vector2 _currentSlotSize = Vector2.Zero;
-    private float _currentGap = BaseGap;
+    private FieldLayout _currentLayout;
     private bool _disposed;
     private bool _refreshPending;
     private bool _forceLayoutPending;
@@ -778,7 +774,7 @@ internal sealed class MonsterFieldUiState : IDisposable
             return;
         }
 
-        UpdatePosition(viewportSize, _currentRootSize);
+        UpdatePosition(viewportSize, _currentLayout.RootSize);
     }
 
     private void RefreshCore(bool forceLayout)
@@ -787,11 +783,10 @@ internal sealed class MonsterFieldUiState : IDisposable
         var cards = MonsterFieldService.GetDisplayMonsters(_player).ToList();
         var slotCount = Math.Max(capacity, cards.Count);
         var viewportSize = GetViewportSize();
-        var playerRect = GetPlayerAnchorRect();
-        var layout = CalculateLayout(slotCount, viewportSize, playerRect);
+        var layout = CalculateLayout(slotCount, viewportSize);
         var needsLayout = forceLayout
                           || slotCount != _lastSlotCount
-                          || !ApproximatelyEqual(layout.SlotSize, _currentSlotSize);
+                          || layout != _currentLayout;
         var contentChanged = CardsChanged(cards);
         var styleChanged = capacity != _lastCapacity;
         var animateAddedSlotFrom = needsLayout
@@ -854,9 +849,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         _lastCapacity = capacity;
         _lastSlotCount = slotCount;
         _lastViewportSize = viewportSize;
-        _currentRootSize = layout.RootSize;
-        _currentSlotSize = layout.SlotSize;
-        _currentGap = layout.Gap;
+        _currentLayout = layout;
         UpdateSlotInputMode(ShouldAllowSlotInteraction() || ShouldAllowSlotInspection());
     }
 
@@ -1064,8 +1057,8 @@ internal sealed class MonsterFieldUiState : IDisposable
         _healthBarFills.Clear();
 
         _grid.Columns = layout.Columns;
-        _grid.AddThemeConstantOverride("h_separation", (int)Math.Round(layout.Gap));
-        _grid.AddThemeConstantOverride("v_separation", (int)Math.Round(layout.Gap));
+        _grid.AddThemeConstantOverride("h_separation", layout.Gap);
+        _grid.AddThemeConstantOverride("v_separation", layout.Gap);
 
         for (var i = 0; i < slotCount; i++)
         {
@@ -1127,7 +1120,7 @@ internal sealed class MonsterFieldUiState : IDisposable
     {
         if (rootSize.X <= 0f || rootSize.Y <= 0f)
         {
-            _root.Position = new Vector2(SafeLeft, SafeTop);
+            _root.Position = new Vector2(FieldAnchorLeft, SafeTop);
             return;
         }
 
@@ -1141,47 +1134,33 @@ internal sealed class MonsterFieldUiState : IDisposable
         _grid.Size = rootSize;
     }
 
-    private FieldLayout CalculateLayout(int capacity, Vector2 viewportSize, Rect2 playerRect)
+    private static FieldLayout CalculateLayout(int slotCount, Vector2 viewportSize)
     {
-        if (capacity <= 0)
+        if (slotCount <= 0)
             return new FieldLayout(Vector2.Zero, Vector2.Zero, 1, BaseGap);
 
-        var columns = Math.Min(MaxColumns, Math.Max(1, capacity));
-        var rows = (int)Math.Ceiling(capacity / (float)columns);
-        var baseRootSize = CalculateRootSize(BaseSlotSize, BaseGap, columns, rows);
+        var availableWidth = Math.Max(1f, viewportSize.X - FieldAnchorLeft - SafeRightInset);
+        var columns = GetColumnCount(slotCount, availableWidth, BaseSlotSize.X, BaseGap);
+        var rows = 1 + (slotCount - 1) / columns;
+        var baseHeight = rows * BaseSlotSize.Y + (rows - 1) * BaseGap;
         var availableHeight = Math.Max(BaseSlotSize.Y, viewportSize.Y - SafeBottomInset - SafeTop);
-        var verticalScale = baseRootSize.Y > availableHeight
-            ? availableHeight / baseRootSize.Y
-            : 1f;
-
-        var horizontalScale = 1f;
-        if (playerRect.Size.X > 0f)
-        {
-            var uiRect = _ui.GetGlobalRect();
-            var localPlayerLeft = playerRect.Position.X - uiRect.Position.X;
-            var availableWidth = Math.Max(BaseSlotSize.X, localPlayerLeft - SafeLeft - PlayerGap);
-            if (baseRootSize.X > availableWidth)
-                horizontalScale = availableWidth / baseRootSize.X;
-        }
-
-        var scale = Math.Clamp(Math.Min(verticalScale, horizontalScale), MinimumScale, 1f);
+        var heightScale = Math.Clamp(availableHeight / baseHeight, MinimumScale, 1f);
+        var scale = Math.Min(heightScale, availableWidth / BaseSlotSize.X);
         var slotSize = new Vector2(
-            (float)Math.Round(BaseSlotSize.X * scale),
-            (float)Math.Round(BaseSlotSize.Y * scale));
-        var gap = Math.Max(4f, BaseGap * scale);
-        var rootSize = CalculateRootSize(slotSize, gap, columns, rows);
+            Math.Max(1f, MathF.Floor(BaseSlotSize.X * scale)),
+            Math.Max(1f, MathF.Floor(BaseSlotSize.Y * scale)));
+        var gap = Math.Max(4, (int)MathF.Round(BaseGap * scale));
+        columns = GetColumnCount(slotCount, availableWidth, slotSize.X, gap);
+        rows = 1 + (slotCount - 1) / columns;
+        var rootSize = new Vector2(
+            columns * slotSize.X + (columns - 1) * gap,
+            rows * slotSize.Y + (rows - 1) * gap);
         return new FieldLayout(slotSize, rootSize, columns, gap);
     }
 
-    private static Vector2 CalculateRootSize(Vector2 slotSize, float gap, int columns, int rows)
-    {
-        if (columns <= 0 || rows <= 0)
-            return Vector2.Zero;
-
-        return new Vector2(
-            columns * slotSize.X + (columns - 1) * gap,
-            rows * slotSize.Y + (rows - 1) * gap);
-    }
+    // Match the relic bar's flow: use the whole available row before wrapping.
+    private static int GetColumnCount(int slotCount, float width, float slotWidth, int gap) =>
+        Math.Clamp((int)MathF.Floor((width + gap) / (slotWidth + gap)), 1, slotCount);
 
     private Vector2 GetViewportSize()
     {
@@ -1271,6 +1250,11 @@ internal sealed class MonsterFieldUiState : IDisposable
         {
             BgColor = backgroundColor,
             BorderColor = slotColor,
+            // Keep the grid cell size stable when the attack priority border changes.
+            ContentMarginLeft = 0f,
+            ContentMarginTop = 0f,
+            ContentMarginRight = 0f,
+            ContentMarginBottom = 0f,
             BorderWidthLeft = borderWidth,
             BorderWidthTop = borderWidth,
             BorderWidthRight = borderWidth,
@@ -1305,15 +1289,11 @@ internal sealed class MonsterFieldUiState : IDisposable
             }
         }
 
-        if (slotIndex >= 0 && slotIndex < _slots.Count)
+        if (slotIndex >= 0 && slotIndex < _slots.Count && _currentLayout.Columns > 0)
         {
-            var slot = _slots[slotIndex];
-            if (slot is not null && GodotObject.IsInstanceValid(slot) && slot.IsInsideTree())
-            {
-                var slotRect = slot.GetGlobalRect();
-                if (slotRect.Size.X > 0f && slotRect.Size.Y > 0f)
-                    return new MonsterFieldEffectSnapshot(ToOverlayRect(slotRect), slotIndex + 1);
-            }
+            // Entry may rebuild the grid before Godot sorts its new child controls.
+            var slotRect = _root.GetGlobalTransform() * _currentLayout.GetSlotRect(slotIndex);
+            return new MonsterFieldEffectSnapshot(ToOverlayRect(slotRect), slotIndex + 1);
         }
 
         return new MonsterFieldEffectSnapshot(
@@ -1334,8 +1314,8 @@ internal sealed class MonsterFieldUiState : IDisposable
 
     private Rect2 GetPlayerCenterFallbackRect()
     {
-        var slotSize = _currentSlotSize.X > 0f && _currentSlotSize.Y > 0f
-            ? _currentSlotSize
+        var slotSize = _currentLayout.SlotSize.X > 0f && _currentLayout.SlotSize.Y > 0f
+            ? _currentLayout.SlotSize
             : BaseSlotSize;
         var playerRect = GetPlayerAnchorRect();
         var globalCenter = playerRect.Size.X > 0f && playerRect.Size.Y > 0f
@@ -1624,10 +1604,6 @@ internal sealed class MonsterFieldUiState : IDisposable
         return false;
     }
 
-    private static bool ApproximatelyEqual(Vector2 left, Vector2 right) =>
-        Math.Abs(left.X - right.X) < 0.5f
-        && Math.Abs(left.Y - right.Y) < 0.5f;
-
     private bool HasViewportChanged(Vector2 viewportSize) =>
         Math.Abs(viewportSize.X - _lastViewportSize.X) > 1f
         || Math.Abs(viewportSize.Y - _lastViewportSize.Y) > 1f;
@@ -1822,5 +1798,10 @@ internal sealed class MonsterFieldUiState : IDisposable
 
     private readonly record struct MonsterFieldEffectSnapshot(Rect2 Rect, int SlotOrdinal);
 
-    private readonly record struct FieldLayout(Vector2 SlotSize, Vector2 RootSize, int Columns, float Gap);
+    private readonly record struct FieldLayout(Vector2 SlotSize, Vector2 RootSize, int Columns, int Gap)
+    {
+        internal Rect2 GetSlotRect(int index) => new(
+            new Vector2(index % Columns * (SlotSize.X + Gap), index / Columns * (SlotSize.Y + Gap)),
+            SlotSize);
+    }
 }

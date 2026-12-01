@@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 using MegaCrit.Sts2.Core.ValueProps;
@@ -71,6 +72,15 @@ internal static class InfiniteImpermanenceMonsterMovePatch
         if (strike is not null && (action.Kind & EnemyActionKind.Attack) == 0)
         {
             __result = NegateMoveAsync(__instance, strike.TriggerNegation, strike);
+            return false;
+        }
+
+        // Hatching changes form before issuing any creature commands. Keep the
+        // opening move pending so the egg can try to hatch on a later turn.
+        if (__instance is ToughEgg { IsHatched: false, NextMove.Id: "HATCH_MOVE" }
+            && __instance.Creature?.GetPower<AshBlossomPower>()?.TryTriggerNegation() == true)
+        {
+            __result = Task.CompletedTask;
             return false;
         }
 

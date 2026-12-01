@@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.Models;
 using System.Runtime.CompilerServices;
 using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.Powers;
+using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.MonsterField;
 
@@ -70,6 +71,7 @@ internal static class MonsterFieldHealthService
         {
             if (TryGetOwner(card) == player && (!fieldSet.Contains(card) || !MonsterFieldService.IsOnField(card)))
             {
+                RelinquishedControlPower.RecordFieldDeparture(card);
                 Health.Remove(card);
                 ForgetZeroHealthProtection(card);
             }
@@ -180,7 +182,7 @@ internal static class MonsterFieldHealthService
         if (card is null)
             return;
 
-        RelinquishedControlPower.DetachForCopyReset(card);
+        RelinquishedControlPower.RecordFieldDeparture(card);
         var changed = Health.Remove(card);
         changed |= ForgetZeroHealthProtection(card);
         if (changed)
@@ -192,7 +194,7 @@ internal static class MonsterFieldHealthService
         var changed = false;
         foreach (var card in cards.ToList())
         {
-            RelinquishedControlPower.DetachForCopyReset(card);
+            RelinquishedControlPower.RecordFieldDeparture(card);
             changed |= Health.Remove(card);
             changed |= ForgetZeroHealthProtection(card);
         }
@@ -243,7 +245,7 @@ internal static class MonsterFieldHealthService
         foreach (var target in expired)
         {
             if (IsCurrentFieldHealth(target))
-                await RelinquishedControlPower.ResolveSharedDeath(target.Card);
+                await RelinquishedControlPower.ResolveSharedDeath(target.Card, fieldDeathIsQueued: true);
         }
 
         await SendDestroyedToDiscard(ctx, expired, source, MonsterFieldLeaveReason.BattleDestroyed);
@@ -376,7 +378,6 @@ internal static class MonsterFieldHealthService
                 break;
 
             var target = monsters[index];
-            var monster = target.Card;
             var health = target.Health;
             if (!IsCurrentFieldHealth(target) || health.CurrentHp <= 0)
                 continue;
@@ -388,8 +389,7 @@ internal static class MonsterFieldHealthService
             if (availableHp <= 0)
                 continue;
 
-            var absorbed = Math.Min(remaining, availableHp);
-            await ApplyAttackHealthLoss(monster, health, absorbed, source);
+            var absorbed = await ApplyHealthLoss(target, Math.Min(remaining, availableHp), source);
             remaining -= absorbed;
             totalAbsorbed += absorbed;
 
@@ -432,21 +432,23 @@ internal static class MonsterFieldHealthService
         }
     }
 
-    private static async Task ApplyAttackHealthLoss(
-        CardModel card,
-        MutableHealth health,
+    private static async Task<int> ApplyHealthLoss(
+        FieldHealthTarget target,
         int amount,
         AbstractModel source)
     {
-        if (amount <= 0)
-            return;
+        if (amount <= 0 || !IsCurrentFieldHealth(target))
+            return 0;
 
+        var (card, health) = target;
         var hpBefore = health.CurrentHp;
         health.CurrentHp = Math.Max(0, health.CurrentHp - amount);
-        UpdateZeroHealthProtection(card, hpBefore, health.CurrentHp);
         var actualAmount = hpBefore - health.CurrentHp;
         if (actualAmount <= 0)
-            return;
+            return 0;
+
+        UpdateZeroHealthProtection(card, hpBefore, health.CurrentHp);
+        var mirroredEnemy = RelinquishedControlPower.SynchronizeFromMonster(card, health.CurrentHp, health.MaxHp);
 
         MonsterFieldEventService.NotifyMonsterImpacted(
             new MonsterFieldImpactEvent(
@@ -457,8 +459,11 @@ internal static class MonsterFieldHealthService
                 health.CurrentHp <= 0 && !ZeroHealthProtected.Contains(card),
                 source));
 
-        RelinquishedControlPower.SynchronizeFromMonster(card, health.CurrentHp, health.MaxHp);
-        await RelinquishedControlPower.ResolveSharedDeath(card);
+        if (mirroredEnemy is not null)
+            await ThermalVortexCombatVfx.PlaySharedHealthImpactAsync(mirroredEnemy);
+        if (IsCurrentFieldHealth(target))
+            await RelinquishedControlPower.ResolveSharedDeath(card, fieldDeathIsQueued: true);
+        return actualAmount;
     }
 
     internal static async Task DamageMonsters(
@@ -474,29 +479,7 @@ internal static class MonsterFieldHealthService
         var destroyed = new List<FieldHealthTarget>();
         foreach (var target in CaptureFieldHealth(cards))
         {
-            var card = target.Card;
-            var health = target.Health;
-            if (!IsCurrentFieldHealth(target) || health.CurrentHp <= 0)
-                continue;
-
-            var hpBefore = health.CurrentHp;
-            health.CurrentHp = Math.Max(0, health.CurrentHp - damage);
-            UpdateZeroHealthProtection(card, hpBefore, health.CurrentHp);
-            var actualAmount = hpBefore - health.CurrentHp;
-            var wasDestroyed = health.CurrentHp <= 0 && !ZeroHealthProtected.Contains(card);
-            MonsterFieldEventService.NotifyMonsterImpacted(
-                new MonsterFieldImpactEvent(
-                    card,
-                    actualAmount,
-                    hpBefore,
-                    health.CurrentHp,
-                    wasDestroyed,
-                    source));
-
-            RelinquishedControlPower.SynchronizeFromMonster(card, health.CurrentHp, health.MaxHp);
-            await RelinquishedControlPower.ResolveSharedDeath(card);
-
-            if (IsDestroyedFieldHealth(target))
+            if (await ApplyHealthLoss(target, damage, source) > 0 && IsDestroyedFieldHealth(target))
                 destroyed.Add(target);
         }
 
@@ -523,6 +506,15 @@ internal static class MonsterFieldHealthService
         MonsterFieldService.IsOnField(target.Card)
         && Health.TryGetValue(target.Card, out var current)
         && ReferenceEquals(current, target.Health);
+
+    internal static Func<bool> CaptureFieldIncarnation(CardModel card)
+    {
+        if (!MonsterFieldService.IsOnField(card) || !Health.TryGetValue(card, out var health))
+            return static () => false;
+
+        var target = new FieldHealthTarget(card, health);
+        return () => IsCurrentFieldHealth(target);
+    }
 
     private static bool IsDestroyedFieldHealth(FieldHealthTarget target) =>
         IsCurrentFieldHealth(target)

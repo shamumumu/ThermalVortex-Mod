@@ -1,6 +1,7 @@
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using ThermalVortex.ThermalVortexCode.Character;
 using ThermalVortex.ThermalVortexCode.Vfx;
@@ -37,7 +38,8 @@ internal static class YugiDeathAnimationPatch
     }
 }
 
-[HarmonyPatch(typeof(CreatureCmd), "KillWithoutCheckingWinCondition", [typeof(Creature), typeof(bool), typeof(int)])]
+[HarmonyPatch(typeof(CreatureCmd), "KillWithoutCheckingWinCondition",
+    [typeof(Creature), typeof(CardModel), typeof(bool), typeof(int)])]
 internal static class YugiDeathAnimationWaitPatch
 {
     private static void Postfix(Creature __0, ref Task __result)

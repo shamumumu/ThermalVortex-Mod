@@ -5,8 +5,11 @@ using MegaCrit.Sts2.Core.Commands.Builders;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Vfx;
 using MegaCrit.Sts2.Core.ValueProps;
 
 namespace ThermalVortex.ThermalVortexCode.Vfx;
@@ -66,6 +69,35 @@ internal static class ThermalVortexCombatVfx
         PlayImpact(target);
         return CreatureCmd.Damage(ctx, target, damage, props, source, card, cardPlay: null);
     }
+
+    internal static Task LifeLossDamageAsync(
+        PlayerChoiceContext ctx,
+        CardModel card,
+        CardPlay play,
+        IEnumerable<Creature> targets,
+        int damage)
+    {
+        if (damage <= 0)
+            return Task.CompletedTask;
+
+        var livingTargets = targets.Where(target => target?.IsAlive == true).ToList();
+        return livingTargets.Count == 0
+            ? Task.CompletedTask
+            : CreatureCmd.Damage(ctx, livingTargets, damage, ValueProp.Unpowered | ValueProp.Unblockable,
+                card.Owner.Creature, card, play, ModifyDamageHookType.Cap);
+    }
+
+    internal static Task PlaySharedHealthImpactAsync(Creature target) =>
+        PlaySafeAsync(nameof(PlaySharedHealthImpactAsync), async () =>
+        {
+            var container = target.GetVfxContainer();
+            if (container is null)
+                return;
+
+            container.AddChildSafely(NHitSparkVfx.Create(target, true));
+            if (target.IsAlive)
+                await CreatureCmd.TriggerAnim(target, "Hit", 0f);
+        });
 
     internal static void PlayImpact(Creature target)
     {

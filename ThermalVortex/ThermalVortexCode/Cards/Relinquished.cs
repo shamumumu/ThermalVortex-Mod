@@ -1,21 +1,20 @@
 using BaseLib.Utils;
-using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
-using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Powers;
-using ThermalVortex.ThermalVortexCode.Commands;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
-public class Relinquished : XyzMonsterCard
+public class Relinquished : XyzMonsterCard, IMonsterFieldEnterResolvedListener
 {
     public const int RequiredMaterials = 1;
     private int? _absorbedMaxHp;
+    private Creature _pendingTarget;
 
     public override string CustomPortraitPath => "relinquished.png".BigCardImagePath();
     public override string PortraitPath => "relinquished.png".CardImagePath();
@@ -37,30 +36,40 @@ public class Relinquished : XyzMonsterCard
     protected override bool IsPlayable =>
         base.IsPlayable && (Owner is null || FindMinionTarget() is not null);
 
-    protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
+    protected override Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var target = play.Target ?? await EffectTargeting.ResolveForAutoPlay(ctx, Owner, this);
-        if (!IsValidTarget(target))
+        _pendingTarget = IsMinion(play.Target) ? play.Target : null;
+        return Task.CompletedTask;
+    }
+
+    protected override void DeepCloneFields()
+    {
+        base.DeepCloneFields();
+        _pendingTarget = null;
+    }
+
+    public override Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
+    {
+        if (ReferenceEquals(card, this) && !MonsterFieldService.IsOnField(card))
+            _pendingTarget = null;
+        return Task.CompletedTask;
+    }
+
+    public async Task AfterMonsterEnteredFieldResolved(PlayerChoiceContext ctx, MonsterFieldEnterEvent enterEvent)
+    {
+        var target = _pendingTarget;
+        _pendingTarget = null;
+        if (target is null)
             return;
 
-        var targetHp = Math.Max(1, target.CurrentHp);
-        var targetMaxHp = Math.Max(targetHp, target.MaxHp);
-        _absorbedMaxHp = targetMaxHp;
-        var effectHost = ChaosPhantomCopyService.ResolveEffectHost(this);
-        await RelinquishedControlPower.ReleaseForCopyReset(effectHost);
-        if (effectHost is ChaosPhantom phantom)
-            phantom.SetCompleteCopyMaxHp(targetMaxHp);
-        MonsterFieldHealthService.SetHealth(effectHost, targetHp, targetMaxHp);
+        var host = enterEvent.Card;
+        var bound = await RelinquishedControlPower.TryBind(ctx, host, target, UpgradeVarValue("ControlTurns"));
+        if (!bound)
+            return;
 
-        await ThermalVortexCommandCompat.ApplyPower<RelinquishedControlPower>(
-            ctx,
-            target,
-            UpgradeVarValue("ControlTurns"),
-            Owner.Creature,
-            effectHost,
-            false);
-        if (target.GetPower<RelinquishedControlPower>() is { } control)
-            await control.BindAsync(effectHost);
+        _absorbedMaxHp = target.MaxHp;
+        if (host is ChaosPhantom phantom)
+            phantom.SetCompleteCopyMaxHp(target.MaxHp);
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();

@@ -37,9 +37,12 @@ internal static class RelicHoverCardPileFadeCombatExitTreePatch
     }
 }
 
-[HarmonyPatch(typeof(CombatManager), "EndCombatInternal")]
+[HarmonyPatch]
 internal static class RelicHoverCardPileFadeCombatEndPatch
 {
+    private static MethodBase TargetMethod() => AccessTools.Method(typeof(CombatManager), "EndCombatInternal",
+        [AccessTools.TypeByName("MegaCrit.Sts2.Core.Combat.CombatTurnState")]);
+
     private static void Prefix()
     {
         RelicHoverCardPileFade.ClearAll("combat_end");

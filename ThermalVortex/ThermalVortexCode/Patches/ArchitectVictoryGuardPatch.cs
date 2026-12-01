@@ -106,7 +106,7 @@ internal static class ArchitectVictoryGuardAnimationPatch
     }
 }
 
-[HarmonyPatch(typeof(VfxCmd), nameof(VfxCmd.PlayOnCreature), [typeof(Creature), typeof(string)])]
+[HarmonyPatch(typeof(VfxCmd), nameof(VfxCmd.PlayOnCreature), [typeof(Creature), typeof(string), typeof(bool)])]
 internal static class ArchitectVictoryGuardLightningPatch
 {
     private static bool Prefix(Creature __0, string __1)

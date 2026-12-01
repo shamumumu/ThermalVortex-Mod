@@ -234,10 +234,12 @@ public class EvilExodia : XyzMonsterCard, IMillenniumCard, IMillenniumMonster,
 
     public async Task AfterMonsterEnteredFieldResolved(PlayerChoiceContext ctx, MonsterFieldEnterEvent enterEvent)
     {
-        var damage = FormulaDamageUnit * MillenniumResolution.GetCount(enterEvent.Card)
-            * (decimal)Math.Max(MinimumMaterials, Materials);
+        var damage = MillenniumResolution.GetSummonAmount(enterEvent.Card, Math.Max(MinimumMaterials, Materials));
         var target = _summonTarget;
         _summonTarget = null;
+        if (damage <= 0)
+            return;
+
         if (target?.IsAlive != true)
             target = await EffectTargeting.ResolveForAutoPlay(ctx, Owner, this);
         if (target?.IsAlive != true || !MonsterFieldService.CaptureMaterialUseValidity(Owner)())
@@ -247,7 +249,7 @@ public class EvilExodia : XyzMonsterCard, IMillenniumCard, IMillenniumMonster,
     }
 
     private decimal GetDamageMultiplier() =>
-        MillenniumResolution.GetCount(this) * (decimal)Math.Max(MinimumMaterials, Materials);
+        MillenniumResolution.GetSummonAmount(this, Math.Max(MinimumMaterials, Materials));
 
     protected override void OnUpgrade() => ConstructedUpgrade();
 }
@@ -282,7 +284,10 @@ public class ExodiaGuardian : XyzMonsterCard, IMillenniumCard, IMillenniumMonste
         if (!MonsterFieldService.CaptureMaterialUseValidity(Owner)())
             return;
 
-        var block = MillenniumResolution.GetCount(enterEvent.Card) * (decimal)Math.Max(MinimumMaterials, Materials);
+        var block = MillenniumResolution.GetSummonAmount(enterEvent.Card, Math.Max(MinimumMaterials, Materials));
+        if (block <= 0)
+            return;
+
         await ThermalVortexCommandCompat.GainBlockFromCardEffect(
             Owner.Creature, block, ValueProp.Unpowered, null, false);
     }

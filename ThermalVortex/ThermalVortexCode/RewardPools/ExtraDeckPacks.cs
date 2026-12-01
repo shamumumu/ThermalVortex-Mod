@@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Rewards;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Random;
@@ -73,18 +74,21 @@ internal static class ExtraDeckPacks
         return new Rng(player, ModelDb.Relic<ThermalVortexCore>().Id, salt);
     }
 
-    internal static async Task<CardModel> Choose(Player player, IReadOnlyList<CardModel> cards)
+    internal static async Task<(CardModel Card, Func<Task> Sacrifice)> ChooseOption(
+        Player player, IReadOnlyList<CardModel> cards, CardReward reward)
     {
         if (cards.Count != ExtraDeckRewardOptionCount)
-            return null;
+            return default;
 
         var manager = RunManager.Instance;
         var synchronizer = manager.PlayerChoiceSynchronizer;
         var results = cards.Select(card => new CardCreationResult(card)).ToArray();
-        CardRewardAlternative[] alternatives =
+        List<CardRewardAlternative> alternatives =
         [
             new("Skip", PostAlternateCardRewardAction.EndSelectionAndDoNotCompleteReward)
         ];
+        player.GetRelic<PaelsWing>()?.TryModifyCardRewardAlternatives(player, reward, alternatives);
+
         var choiceId = synchronizer.ReserveChoiceId(player);
         int? index;
         if (LocalContext.IsMe(player))
@@ -92,8 +96,16 @@ internal static class ExtraDeckPacks
             if (manager.CardSelectorStack.GetSelector(player) is { } selector)
             {
                 var selection = selector.GetSelectedCardReward(results, alternatives);
-                var match = Array.FindIndex(results, result => ReferenceEquals(result.Card, selection.card));
-                index = match < 0 ? null : match;
+                if (selection.alternative is { } alternative)
+                {
+                    var match = alternatives.FindIndex(option => ReferenceEquals(option, alternative));
+                    index = match < 0 ? null : results.Length + match;
+                }
+                else
+                {
+                    var match = Array.FindIndex(results, result => ReferenceEquals(result.Card, selection.card));
+                    index = match < 0 ? null : match;
+                }
             }
             else
             {
@@ -115,7 +127,19 @@ internal static class ExtraDeckPacks
             index = (await synchronizer.WaitForRemoteChoice(player, choiceId)).AsIndexOrNull();
         }
 
-        return index is int selected && selected >= 0 && selected < cards.Count ? cards[selected] : null;
+        if (index is not int selected || selected < 0)
+            return default;
+        if (selected < cards.Count)
+            return (cards[selected], null);
+
+        var alternativeIndex = selected - cards.Count;
+        if (alternativeIndex >= alternatives.Count)
+            return default;
+
+        var selectedAlternative = alternatives[alternativeIndex];
+        return selectedAlternative.AfterSelected == PostAlternateCardRewardAction.EndSelectionAndCompleteReward
+            ? (null, selectedAlternative.OnSelect)
+            : default;
     }
 }
 
@@ -125,7 +149,14 @@ internal sealed class ExtraDeckCombatPackReward(
 {
     protected override async Task<bool> OnSelect()
     {
-        var card = await ExtraDeckPacks.Choose(Player, cards);
+        var (card, sacrifice) = await ExtraDeckPacks.ChooseOption(Player, cards, this);
+        if (sacrifice is not null)
+        {
+            await sacrifice();
+            RecordChoice(null);
+            return true;
+        }
+
         if (card is null || Player.GetRelic<ThermalVortexCore>()?.TryGrantOwnedExtraDeckCard(card) != true)
             return false;
 

@@ -49,7 +49,7 @@
 
 核心分别维护永久拥有和本战斗剩余的额外条目；每条保存类型、非负升级等级和深拷贝附魔。永久拥有无上限，普通战斗不会因使用而永久删除拥有条目。获得的额外怪兽按拥有者转存至其核心。顶部显示在战斗准备前取拥有数，准备后取本场剩余数。 来源：[ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs)。
 
-电子终结龙要求至少2只电子怪兽，所选素材逐一通过 `CyberSeries.IsCyberMonster` 判定；素材来源仍服从下表对应的融合方式。生命仍为素材数×8，对所有敌人的直接扣血仍为素材数×15/20。来源：[CyberEndDragon.cs](../ThermalVortexCode/Cards/CyberEndDragon.cs)、[CyberSeries.cs](../ThermalVortexCode/Cards/CyberSeries.cs)。
+电子终结龙要求至少2只电子怪兽，所选素材逐一通过 `CyberSeries.IsCyberMonster` 判定；素材来源仍服从下表对应的融合方式。生命为素材数×8。对所有敌人的基础生命扣除为素材数×15/20，无视格挡，受无实体及原生伤害上限限制。来源：[CyberEndDragon.cs](../ThermalVortexCode/Cards/CyberEndDragon.cs)、[CyberSeries.cs](../ThermalVortexCode/Cards/CyberSeries.cs)。
 
 融合素材模式：
 
@@ -72,7 +72,7 @@
 
 额外条目可经原生升级、附魔和删卡选择界面使用临时代理牌并写回核心。删卡页同时提供符合原生筛选条件的额外怪兽，并标示额外牌组归属；确认后沿用原生删除流程，按所选实体对应的永久条目移除，取消不删除。删光后的空额外牌组可以保存和读回。火堆确认升级后，将所选实体的升级等级写回对应的永久拥有条目，后续查看、战斗与读档均保留；取消选择不写入。代理在原生玩家选牌命令开始筛选前加入，每条只加入一次；原生选择与联机同步完成后仅清理本次代理，预览克隆不回写。主牌组没有可升级牌时，火堆仍按可升级额外条目启用。附魔入口按原生CanEnchant/predicate过滤，不能保证所有原版或第三方附魔对所有额外怪兽都有实际效果。标准牌堆界面使用临时虚拟牌堆展示额外牌组和奖励目录，不把预览牌加入战斗。 来源：[Patches/ExtraDeckUpgradePatch.cs:24](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/ExtraDeckUpgradePatch.cs:24>)、[Patches/ExtraDeckRemovalPatch.cs](../ThermalVortexCode/Patches/ExtraDeckRemovalPatch.cs)、[Patches/ExtraDeckEnchantmentPatch.cs:28](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/ExtraDeckEnchantmentPatch.cs:28>)、[Patches/ExtraDeckTopBarPatch.cs:106](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/ExtraDeckTopBarPatch.cs:106>)。
 
-击败普通怪有20%概率出现一个额外牌组卡包，击败精英或首领必定出现一个。卡包从本局额外奖励池抽取3个不同候选，可选1张或跳过。导爆为初始固定额外项。普通商店每店可购买一包，价格使用删卡的起价、涨幅和商店折扣，买包与删卡各自累计次数。确认选牌后扣款和涨价，取消保留原价及库存。火堆选择「祈祷」可连续打开两包，每包各选一张或跳过，最后结束本次火堆行动。 来源：[ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs)、[RewardPoolDefinition.cs](../ThermalVortexCode/RewardPools/RewardPoolDefinition.cs)。
+击败普通怪有20%概率出现一个额外牌组卡包，击败精英或首领必定出现一个。卡包从本局额外奖励池抽取3个不同候选，可选1张或跳过，持有佩尔之翼时也可献祭整包。导爆为初始固定额外项。普通商店每店可购买一包，价格使用删卡的起价、涨幅和商店折扣，买包与删卡各自累计次数。确认选牌或通过佩尔之翼献祭整包后扣款、消耗库存并累计购买次数，取消保留原价及库存。火堆选择「祈祷」可连续打开两包，每包可各自选一张、跳过，或通过佩尔之翼献祭整包，最后结束本次火堆行动。 来源：[ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs)、[RewardPoolDefinition.cs](../ThermalVortexCode/RewardPools/RewardPoolDefinition.cs)。
 
 ### 控制的共享生命
 
@@ -234,7 +234,7 @@ Genesis使用240分共同预算，65–85个自选主牌与9个自选额外牌�
 
 手牌出牌预览也只刷新仍在场景树内且已就绪的卡片，附属视觉异常不向原生出牌动作传播。素材预览退出时恢复列表原宽度并删除面板记录。效果的本地目标选择同时等待选择结果和当前界面退出；房间／目标管理器退出或后发选择接管时，旧选择返回中断，不循环重开。清理只取消本次仍拥有的未完成选择，恢复手柄导航前重新核对原战斗房间；读取目标管理器先检查当前局与全局界面，避免退出后读取空单例。来源：[Patches/CardEffectPreviewUiPatch.cs](../ThermalVortexCode/Patches/CardEffectPreviewUiPatch.cs)、[Cards/EffectTargeting.cs](../ThermalVortexCode/Cards/EffectTargeting.cs)。
 
-场地界面绘制怪兽当前/最大生命、怪兽位、可选/目标状态并与实际顺序服务对接。卡牌目标限制会过滤非法敌人/场上怪兽；融合素材选择显示实际来源堆徽标，并使用专用预览上下文展示所选素材产生的生命/伤害/格挡投影。预览不支付素材、不消耗焊接、不写回成长；无有效战斗上下文时保留公式。 来源：[Patches/MonsterFieldUiPatch.cs:28](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/MonsterFieldUiPatch.cs:28>)、[Patches/RestrictedCardTargetPatch.cs:11](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/RestrictedCardTargetPatch.cs:11>)、[Patches/CardSelectionLocationBadgePatch.cs:15](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/CardSelectionLocationBadgePatch.cs:15>)、[Patches/CardEffectPreviewUiPatch.cs:19](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/CardEffectPreviewUiPatch.cs:19>)。
+场地界面绘制怪兽当前/最大生命、怪兽位、可选/目标状态并与实际顺序服务对接。槽位按可用宽度向右延伸，到右边界时换行。卡牌目标限制会过滤非法敌人/场上怪兽；融合素材选择显示实际来源堆徽标，并使用专用预览上下文展示所选素材产生的生命/伤害/格挡投影。预览不支付素材、不消耗焊接、不写回成长；无有效战斗上下文时保留公式。 来源：[Patches/MonsterFieldUiPatch.cs:28](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/MonsterFieldUiPatch.cs:28>)、[Patches/RestrictedCardTargetPatch.cs:11](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/RestrictedCardTargetPatch.cs:11>)、[Patches/CardSelectionLocationBadgePatch.cs:15](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/CardSelectionLocationBadgePatch.cs:15>)、[Patches/CardEffectPreviewUiPatch.cs:19](<C:/Users/16014/Documents/简单的实验 4t/ThermalVortex/ThermalVortexCode/Patches/CardEffectPreviewUiPatch.cs:19>)。
 
 选择卡牌的来源位置标签（手牌、抽牌堆、弃牌堆等）挂在对应卡牌的卡面节点 `NCard.Body` 下，使用相对 `ZIndex=0`，随卡面一起隐藏、淡出、缩放，并受同一详情遮罩与相关卡说明遮挡。位置按实际 `%Frame` 卡框的四角换算到卡面局部坐标，贴卡框底边居中；不把零尺寸、中心原点的 `Body` 当作卡片左上角。标签在卡牌离开场景树时隐藏，重新进入网格后按当前选择界面刷新，避免池化复用到其他界面时残留旧位置。来源：[Patches/CardSelectionLocationBadgePatch.cs](../ThermalVortexCode/Patches/CardSelectionLocationBadgePatch.cs)。
 

@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Models;
 using ThermalVortex.ThermalVortexCode.Powers;
 
 namespace ThermalVortex.ThermalVortexCode.Patches;
@@ -30,22 +31,22 @@ internal static class MillenniumContractBookNaturalDrawPatch
     }
 }
 
-[HarmonyPatch(typeof(CombatManager), nameof(CombatManager.HandlePlayerDeath))]
+[HarmonyPatch(typeof(CombatManager), nameof(CombatManager.HandlePlayerDeath), [typeof(CombatId?), typeof(Player)])]
 internal static class RaPhoenixPlayerDeathPatch
 {
-    private static bool Prefix(Player __0, ref Task __result)
+    private static bool Prefix(Player player, ref Task __result)
     {
-        if (!RaRevivalService.CanRevive(__0))
+        if (!RaRevivalService.CanRevive(player))
             return true;
 
-        __result = RaRevivalService.Revive(__0);
+        __result = RaRevivalService.Revive(player);
         return false;
     }
 }
 
 [HarmonyPatch(typeof(CreatureCmd), "KillWithoutCheckingWinCondition", new Type[]
 {
-    typeof(Creature), typeof(bool), typeof(int)
+    typeof(Creature), typeof(CardModel), typeof(bool), typeof(int)
 })]
 internal static class RaPhoenixLethalDamagePatch
 {

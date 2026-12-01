@@ -1,6 +1,7 @@
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Save;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
@@ -32,13 +33,13 @@ internal static class ThermalVortexScopedRunSummaryDeathQuotePatch
 [HarmonyPatch(
     typeof(NGameOverScreen),
     nameof(NGameOverScreen.Create),
-    [typeof(RunState), typeof(SerializableRun)])]
+    [typeof(RunState), typeof(PostRunProgressUpdateResult)])]
 internal static class ThermalVortexGameOverScreenCreatePatch
 {
     [HarmonyPostfix]
-    private static void StoreThermalVortexGameOverQuote(SerializableRun __1, NGameOverScreen __result)
+    private static void StoreThermalVortexGameOverQuote(PostRunProgressUpdateResult __1, NGameOverScreen __result)
     {
-        if (!ThermalVortexRunSummaryText.TryCreateGameOverContext(__1, out var context))
+        if (!ThermalVortexRunSummaryText.TryCreateGameOverContext(__1.run, out var context))
             return;
 
         ThermalVortexRunSummaryText.StoreGameOverContext(__result, context);
@@ -96,9 +97,9 @@ internal static class ThermalVortexAbandonRunConfirmPatch
 internal static class ThermalVortexRunEndedPatch
 {
     [HarmonyPostfix]
-    private static void TrackRunEnded(bool __0, SerializableRun __result)
+    private static void TrackRunEnded(bool __0, PostRunProgressUpdateResult __result)
     {
-        ThermalVortexRunSummaryText.MarkRunEnded(__0, __result);
+        ThermalVortexRunSummaryText.MarkRunEnded(__0, __result.run);
     }
 }
 

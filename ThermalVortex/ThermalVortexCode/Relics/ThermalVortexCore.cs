@@ -102,6 +102,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     private enum ExtraDeckPrecommitOutcome
     {
         Completed,
+        Skipped,
         PlanInvalidated,
         SelectionInvalidated
     }
@@ -644,20 +645,21 @@ public class ThermalVortexCore : ThermalVortexRelic
         SummonExtraDeck(ctx, ExtraDeckSummonMode.FusionGate);
 
     internal Task<bool> MillenniumFusionSummon(PlayerChoiceContext ctx) =>
-        SummonExtraDeck(ctx, ExtraDeckSummonMode.FieldAndHand);
+        SummonExtraDeck(ctx, ExtraDeckSummonMode.FieldAndHand, allowSkip: true);
 
     public Task<bool> PrepareFutureFusion(PlayerChoiceContext ctx, int maximumMaterials) =>
         FutureFusionSummon(ctx, maximumMaterials);
 
     private async Task<bool> SummonExtraDeck(
         PlayerChoiceContext ctx,
-        ExtraDeckSummonMode mode)
+        ExtraDeckSummonMode mode,
+        bool allowSkip = false)
     {
         var isMaterialUseValid = MonsterFieldService.CaptureMaterialUseValidity(Owner);
         if (!isMaterialUseValid())
             return false;
 
-        var selection = await ChooseExtraDeckSummonBeforeCommit(ctx, mode);
+        var selection = await ChooseExtraDeckSummonBeforeCommit(ctx, mode, allowSkip: allowSkip);
         if (selection is null || !isMaterialUseValid())
             return false;
 
@@ -2512,14 +2514,18 @@ public class ThermalVortexCore : ThermalVortexRelic
     private Task<CardSelectionResult<XyzMonsterCard>> ChooseXyzMonster(
         PlayerChoiceContext ctx,
         IReadOnlyList<XyzMonsterCard> choices,
-        bool allowBack) =>
-        CardSelectionHelper.ChooseOneWithBack(
+        bool allowBack,
+        bool allowSkip) =>
+        CardSelectionHelper.ChooseManyWithBack(
             ctx,
             Owner,
             choices,
             "THERMALVORTEX-XYZ_SUMMON.selectionPrompt",
-            allowBack,
-            requireManualConfirmation: false);
+            min: allowSkip ? 0 : 1,
+            max: 1,
+            allowBack: allowBack,
+            automatedSelectionCount: 1,
+            requireManualConfirmation: allowSkip);
 
     private void ShowUnavailableFusion(ExtraDeckSummonMode mode)
     {
@@ -2539,14 +2545,16 @@ public class ThermalVortexCore : ThermalVortexRelic
     private async Task<ExtraDeckSummonSelection> ChooseExtraDeckSummonBeforeCommit(
         PlayerChoiceContext ctx,
         ExtraDeckSummonMode mode,
-        int? maximumMaterialsOverride = null)
+        int? maximumMaterialsOverride = null,
+        bool allowSkip = false)
     {
         while (true)
         {
             var result = await RunExtraDeckSummonSelection(
                 ctx,
                 mode,
-                maximumMaterialsOverride);
+                maximumMaterialsOverride,
+                allowSkip);
             if (result.Completed)
                 return result.Selection;
 
@@ -2564,7 +2572,8 @@ public class ThermalVortexCore : ThermalVortexRelic
     private async Task<ExtraDeckPrecommitResult> RunExtraDeckSummonSelection(
         PlayerChoiceContext ctx,
         ExtraDeckSummonMode mode,
-        int? maximumMaterialsOverride)
+        int? maximumMaterialsOverride,
+        bool allowSkip)
     {
         var presentedHistory = new List<ExtraDeckSelectionStage>();
         var stage = ExtraDeckSelectionStage.Monster;
@@ -2587,7 +2596,8 @@ public class ThermalVortexCore : ThermalVortexRelic
                 var monsterSelection = await ChooseXyzMonster(
                     ctx,
                     monsterChoices,
-                    allowBack: presentedHistory.Count > 0);
+                    allowBack: presentedHistory.Count > 0,
+                    allowSkip: allowSkip);
                 if (!monsterSelection.Confirmed)
                     return new ExtraDeckPrecommitResult(
                         ExtraDeckPrecommitOutcome.SelectionInvalidated,
@@ -2596,7 +2606,7 @@ public class ThermalVortexCore : ThermalVortexRelic
                 chosen = monsterSelection.FirstOrDefault;
                 if (chosen is null)
                     return new ExtraDeckPrecommitResult(
-                        ExtraDeckPrecommitOutcome.SelectionInvalidated,
+                        ExtraDeckPrecommitOutcome.Skipped,
                         null);
 
                 requiredFieldMaterials = [];

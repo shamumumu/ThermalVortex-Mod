@@ -5,7 +5,9 @@ using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
+using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.Relics;
 using ThermalVortex.ThermalVortexCode.RewardPools;
@@ -74,13 +76,16 @@ internal sealed class ExtraDeckPrayOption(Player owner) : RestSiteOption(owner)
         if (firstPack.Count == 0 || secondPack.Count == 0)
             return false;
 
-        var firstCard = await ExtraDeckPacks.Choose(Owner, firstPack);
-        if (firstCard is not null)
-            core.TryGrantOwnedExtraDeckCard(firstCard);
-
-        var secondCard = await ExtraDeckPacks.Choose(Owner, secondPack);
-        if (secondCard is not null)
-            core.TryGrantOwnedExtraDeckCard(secondCard);
+        foreach (var pack in new[] { firstPack, secondPack })
+        {
+            var reward = new CardReward(
+                pack, CardCreationSource.Other, Owner, CardCreationOptions.ForRoom(Owner, room.RoomType));
+            var (card, sacrifice) = await ExtraDeckPacks.ChooseOption(Owner, pack, reward);
+            if (sacrifice is not null)
+                await sacrifice();
+            else if (card is not null)
+                core.TryGrantOwnedExtraDeckCard(card);
+        }
 
         return true;
     }

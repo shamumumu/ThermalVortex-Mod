@@ -153,6 +153,9 @@ public class SummonRulesPower : ThermalVortexPower, IMonsterFieldEnterListener
         if (card is CyberNextDragon cyberNextDragon)
             return cyberNextDragon.CanPlaceOnFieldAfterUsingNonCyberMaterials();
 
+        if (card is ChaosPhantom phantom && !phantom.CanCopyFromDiscard())
+            return false;
+
         return card is MonsterCard && autoPlayType == AutoPlayType.None
             ? MonsterFieldService.CanNormalSummonOnField(card)
             : MonsterFieldService.CanPlaceOnField(card);

@@ -1,8 +1,10 @@
+using System.Reflection.Emit;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Factories;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Runs;
@@ -313,181 +315,202 @@ internal static class RewardFallback
 }
 
 [HarmonyPatch(
-    typeof(MerchantCardEntry),
-    MethodType.Constructor,
-    [typeof(Player), typeof(MerchantInventory), typeof(IEnumerable<CardModel>), typeof(CardType)])]
-internal static class MerchantCardEntryTypeConstructedPoolPatch
-{
-    [HarmonyPrefix]
-    private static void ExpandStoredCharacterPool(
-        Player __0,
-        ref IEnumerable<CardModel> __2)
-    {
-        __2 = MerchantConstructedPoolCompatibility.ExpandCharacterPool(__0, __2);
-    }
-}
-
-[HarmonyPatch(
-    typeof(MerchantCardEntry),
-    MethodType.Constructor,
-    [typeof(Player), typeof(MerchantInventory), typeof(IEnumerable<CardModel>), typeof(CardRarity)])]
-internal static class MerchantCardEntryRarityConstructedPoolPatch
-{
-    [HarmonyPrefix]
-    private static void ExpandStoredCharacterPool(
-        Player __0,
-        ref IEnumerable<CardModel> __2)
-    {
-        __2 = MerchantConstructedPoolCompatibility.ExpandCharacterPool(__0, __2);
-    }
-}
-
-internal static class MerchantConstructedPoolCompatibility
-{
-    internal static IEnumerable<CardModel> ExpandCharacterPool(
-        Player player,
-        IEnumerable<CardModel> originalOptions)
-    {
-        if (player?.Character is not ThermalVortexCharacter)
-            return originalOptions;
-
-        return RewardPoolCandidateResolver.ResolveMerchantCandidates(
-            originalOptions,
-            player,
-            card => ThermalVortexRewardFilters.IsAllowedDirectReward(
-                card,
-                player,
-                CardCreationSource.Shop)).Candidates;
-    }
-}
-
-[HarmonyPatch(
     typeof(CardFactory),
     nameof(CardFactory.CreateForMerchant),
-    [typeof(Player), typeof(IEnumerable<CardModel>), typeof(CardType)])]
+    [typeof(Player), typeof(IEnumerable<CardModel>), typeof(IEnumerable<CardModel>), typeof(CardType)])]
 internal static class CardFactoryMerchantTypeCompatibilityPatch
 {
-    [HarmonyPrefix]
-    private static void RemoveThermalVortexSpecialCards(
-        Player player,
-        ref IEnumerable<CardModel> options)
-    {
-        if (player?.Character is not ThermalVortexCharacter)
-            return;
-
-        options = ThermalVortexRewardFilters.FilterDirectRewardCandidates(
-            options,
-            player,
-            CardCreationSource.Shop);
-    }
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> FilterStockAfterPoolModifiers(
+        IEnumerable<CodeInstruction> instructions) =>
+        MerchantCardStock.PatchPoolModifier(instructions, colorless: false);
 
     [HarmonyFinalizer]
     private static Exception FallbackWhenMerchantTypePoolIsExhausted(
         Player player,
         IEnumerable<CardModel> options,
+        IEnumerable<CardModel> blacklist,
         CardType type,
         ref CardCreationResult __result,
         Exception __exception)
     {
-        if (__exception is null)
-            return null;
-
-        if (!MerchantFallback.TryCreate(player, options, card => card.Type == type, __exception, out var fallbackResult))
+        if (player?.Character is not ThermalVortexCharacter
+            || __exception is not InvalidOperationException
+            || !__exception.Message.StartsWith("Can't generate valid rarity for merchant card type ", StringComparison.Ordinal))
             return __exception;
 
-        __result = fallbackResult;
-        return null;
+        __result = MerchantCardStock.CreateFallback(
+            player, options, blacklist, colorless: false, card => card.Type == type);
+        return __result is null ? new MerchantCandidateUnavailableException() : null;
     }
 }
 
 [HarmonyPatch(
     typeof(CardFactory),
     nameof(CardFactory.CreateForMerchant),
-    [typeof(Player), typeof(IEnumerable<CardModel>), typeof(CardRarity)])]
+    [typeof(Player), typeof(IEnumerable<CardModel>), typeof(IEnumerable<CardModel>), typeof(CardRarity)])]
 internal static class CardFactoryMerchantRarityCompatibilityPatch
 {
-    [HarmonyPrefix]
-    private static void RemoveThermalVortexSpecialCards(
-        Player player,
-        ref IEnumerable<CardModel> options)
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> FilterStockAndCheckForEmptyRarityPool(
+        IEnumerable<CodeInstruction> instructions)
     {
-        if (player?.Character is not ThermalVortexCharacter)
-            return;
+        var createCard = AccessTools.Method(typeof(ICardScope), nameof(ICardScope.CreateCard),
+            [typeof(CardModel), typeof(Player)]);
+        var code = MerchantCardStock.PatchPoolModifier(instructions, colorless: true);
+        var calls = code.Where(instruction => instruction.Calls(createCard)).ToList();
+        if (calls.Count != 1)
+            throw new InvalidOperationException("Cannot identify the merchant rarity card creation call.");
 
-        options = ThermalVortexRewardFilters.FilterDirectRewardCandidates(
-            options,
-            player,
-            CardCreationSource.Shop);
+        // The native rarity overload passes null to CreateCard when NextItem has no candidates.
+        calls[0].opcode = OpCodes.Call;
+        calls[0].operand = AccessTools.Method(typeof(CardFactoryMerchantRarityCompatibilityPatch),
+            nameof(CreateCardFromRarityPool));
+        return code;
+    }
+
+    private static CardModel CreateCardFromRarityPool(ICardScope cardScope, CardModel card, Player player)
+    {
+        if (card is null && player?.Character is ThermalVortexCharacter)
+            throw new MerchantCandidateUnavailableException();
+
+        return cardScope.CreateCard(card, player);
     }
 
     [HarmonyFinalizer]
     private static Exception FallbackWhenMerchantRarityPoolIsExhausted(
         Player player,
         IEnumerable<CardModel> options,
+        IEnumerable<CardModel> blacklist,
         CardRarity rarity,
         ref CardCreationResult __result,
         Exception __exception)
     {
-        if (__exception is null)
-            return null;
-
-        if (!MerchantFallback.TryCreate(player, options, card => card.Rarity == rarity, __exception, out var fallbackResult))
+        if (__exception is not MerchantCandidateUnavailableException)
             return __exception;
 
-        __result = fallbackResult;
+        __result = MerchantCardStock.CreateFallback(
+            player, options, blacklist, colorless: true, card => card.Rarity == rarity);
+        return __result is null ? __exception : null;
+    }
+}
+
+internal sealed class MerchantCandidateUnavailableException()
+    : InvalidOperationException("No eligible unstocked card remains in the merchant pool.");
+
+[HarmonyPatch(typeof(MerchantCardEntry), nameof(MerchantCardEntry.Populate), [typeof(MerchantInventory)])]
+internal static class MerchantCardEntryEmptyPoolPatch
+{
+    private static readonly Action<MerchantCardEntry> ClearStock =
+        AccessTools.Method(typeof(MerchantCardEntry), "ClearAfterPurchase", Type.EmptyTypes)
+            .CreateDelegate<Action<MerchantCardEntry>>();
+
+    [HarmonyFinalizer]
+    private static Exception LeaveSlotUnstocked(MerchantCardEntry __instance, Exception __exception)
+    {
+        if (__exception is not MerchantCandidateUnavailableException)
+            return __exception;
+
+        // The native UI already handles empty entries, including entries emptied by a purchase.
+        ClearStock(__instance);
         return null;
     }
 }
 
-internal static class MerchantFallback
+[HarmonyPatch(typeof(MerchantCardEntry), nameof(MerchantCardEntry.SetOnSale))]
+internal static class MerchantCardEntryEmptySalePatch
 {
-    internal static bool TryCreate(
+    [HarmonyPrefix]
+    private static bool SkipEmptyThermalVortexSlot(MerchantCardEntry __instance) =>
+        __instance.IsStocked || __instance.Player?.Character is not ThermalVortexCharacter;
+}
+
+internal static class MerchantCardStock
+{
+    internal static List<CodeInstruction> PatchPoolModifier(
+        IEnumerable<CodeInstruction> instructions,
+        bool colorless)
+    {
+        var modifyPool = AccessTools.Method(typeof(Hook), nameof(Hook.ModifyMerchantCardPool),
+            [typeof(IRunState), typeof(Player), typeof(IEnumerable<CardModel>)]);
+        var code = instructions.ToList();
+        var calls = code.Where(instruction => instruction.Calls(modifyPool)).ToList();
+        if (calls.Count != 1)
+            throw new InvalidOperationException("Cannot identify the merchant card pool modifier call.");
+
+        calls[0].operand = AccessTools.Method(typeof(MerchantCardStock),
+            colorless ? nameof(PrepareColorlessPool) : nameof(PrepareCharacterPool));
+        return code;
+    }
+
+    private static IEnumerable<CardModel> PrepareCharacterPool(
+        IRunState runState,
+        Player player,
+        IEnumerable<CardModel> options)
+    {
+        if (RewardGrantPolicies.IsConstructedMode(player))
+            options = RewardPoolCandidateResolver.GetStableSelectedMainRewardCards(player);
+
+        return PreparePool(runState, player, options, colorless: false);
+    }
+
+    private static IEnumerable<CardModel> PrepareColorlessPool(
+        IRunState runState,
+        Player player,
+        IEnumerable<CardModel> options) =>
+        PreparePool(runState, player, options, colorless: true);
+
+    private static IEnumerable<CardModel> PreparePool(
+        IRunState runState,
         Player player,
         IEnumerable<CardModel> options,
-        Func<CardModel, bool> preferredFilter,
-        Exception exception,
-        out CardCreationResult result)
+        bool colorless)
     {
-        result = null;
+        var modified = Hook.ModifyMerchantCardPool(runState, player, options);
+        return player?.Character is ThermalVortexCharacter
+            ? Filter(player, modified, colorless).ToList()
+            : modified;
+    }
 
-        if (!IsMerchantGenerationFailure(exception)
-            || player?.Character is not ThermalVortexCharacter
-            || player.RunState is not RunState runState)
-            return false;
+    private static IEnumerable<CardModel> Filter(
+        Player player,
+        IEnumerable<CardModel> options,
+        bool colorless)
+    {
+        var core = player.GetRelic<ThermalVortexCore>();
+        var constraint = player.RunState.CardMultiplayerConstraint;
+        return (options ?? [])
+            .Where(card => card is { Rarity: CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare }
+                && !ThermalVortexRewardFilters.IsAlwaysDirectRewardExcluded(card)
+                && !ThermalVortexRewardFilters.IsExtraDeckRewardCard(card)
+                && RewardPoolCandidateResolver.MatchesMultiplayerConstraint(card, constraint)
+                && (colorless
+                    ? RewardPoolCandidateResolver.IsOrdinaryColorlessRewardCandidate(card)
+                    : !RewardPoolCandidateResolver.IsOrdinaryColorlessRewardCandidate(card)
+                        && (core?.IsConstructedRewardPoolEnabled != true || core.IsMainDeckRewardAllowed(card))));
+    }
 
-        var validOptions = RewardPoolCandidateResolver
-            .ResolveMerchantCandidates(
-                options,
-                player,
-                card => ThermalVortexRewardFilters.IsAllowedDirectReward(
-                    card,
-                    player,
-                    CardCreationSource.Shop))
-            .Candidates
-            .Where(card => ThermalVortexRewardFilters.IsAllowedDirectReward(
-                card,
-                player,
-                CardCreationSource.Shop))
-            .Where(card => ThermalVortexRewardFilters.IsMainRewardCardForCurrentMode(card, player)
-                || ThermalVortexRewardFilters.IsExtraDeckRewardCard(card))
+    internal static CardCreationResult CreateFallback(
+        Player player,
+        IEnumerable<CardModel> options,
+        IEnumerable<CardModel> blacklist,
+        bool colorless,
+        Func<CardModel, bool> preferredFilter)
+    {
+        var runState = player.RunState;
+        var stockedIds = (blacklist ?? []).Select(card => card.Id).ToHashSet();
+        var validOptions = Filter(player, options, colorless)
+            .Where(card => card.IsAllowedInRun(runState) && !stockedIds.Contains(card.Id))
             .ToList();
         if (validOptions.Count == 0)
-            return false;
+            return null;
 
         var preferredOptions = validOptions
             .Where(preferredFilter)
             .ToList();
         var selected = SelectFallback(player, preferredOptions.Count > 0 ? preferredOptions : validOptions);
-        if (selected is null)
-            return false;
-
-        result = new CardCreationResult(runState.CreateCard(selected, player));
-        return true;
+        return new CardCreationResult(runState.CreateCard(selected, player));
     }
-
-    private static bool IsMerchantGenerationFailure(Exception exception) =>
-        exception is InvalidOperationException
-        && exception.Message.Contains("merchant card options", StringComparison.OrdinalIgnoreCase);
 
     private static CardModel SelectFallback(Player player, IReadOnlyList<CardModel> options)
     {

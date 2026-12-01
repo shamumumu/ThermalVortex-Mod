@@ -23,8 +23,11 @@ internal static class CyberWeldingDamageOutputPatch
     [HarmonyPriority(Priority.First)]
     private static void Prefix(
         IEnumerable<DamageTargetData> __1, decimal __2, ValueProp __3, Creature __4, CardModel __5,
+        ModifyDamageHookType __7,
         out IDisposable __state) =>
-        __state = CyberWeldingPower.BeginDamageOutput(__5, __4, __2, __1.Select(data => data.target), __3);
+        __state = (__7 & ModifyDamageHookType.Multiplicative) != 0
+            ? CyberWeldingPower.BeginDamageOutput(__5, __4, __2, __1.Select(data => data.target), __3)
+            : null;
 
     private static void Postfix(IDisposable __state, ref Task<IEnumerable<DamageResult>> __result)
     {

@@ -423,9 +423,8 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
 
     protected async Task ResolveMonsterSummon(CardPlay play, bool showManualSummonVfx)
     {
-        // Reserve the real Phantom at the copied monster's own summon point,
-        // before its linked summons look for existing monsters or free slots.
-        if (await ChaosPhantomCopyService.TryResolveCopiedMonsterSummon(this, play, showManualSummonVfx))
+        // The Phantom owns its summon. Its effect snapshot is never a body.
+        if (ChaosPhantomCopyService.IsResolvingCopiedSource(this))
             return;
 
         if (play.IsFirstInSeries)
@@ -438,23 +437,10 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
         // object can only occupy one pile slot. Materialize one combat clone for
         // every additional CardPlay so Duplication Potion produces a real second
         // monster body with the same upgrades and card state.
-        var combatState = Owner?.Creature?.CombatState;
-        var duplicate = combatState?.CloneCard(this);
+        var duplicate = CloneMonsterForReplay();
         if (duplicate is null)
             return;
 
-        if (duplicate is ThermalVortexCard duplicateMonster)
-            duplicateMonster.ResetAliceSpecialSummonQuota();
-
-        // CombatState.CloneCard calls ClonePreservingMutability directly, so
-        // it does not pass through CardModel.CreateClone's postfix.
-        CyberDevourState.CopyForCombatClone(this, duplicate);
-
-        // CloneCard registers the clone with combat state and preserves its
-        // owner. Assigning Owner again throws "already has an owner" and leaves
-        // the duplicated CardPlay action stuck in its exception path.
-        MonsterFieldUpgradeLockService.CopyForReplay(this, duplicate);
-        MonsterFieldDampenCompatibilityPatch.CopyRestoreLevelForReplay(this, duplicate);
         var entered = false;
         var summoned = false;
         void MarkEntered(MonsterFieldEnterEvent enterEvent)
@@ -476,6 +462,20 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
             if (!summoned && !entered)
                 await EffectTargeting.RemoveUncommittedTransientCard(duplicate);
         }
+    }
+
+    protected CardModel CloneMonsterForReplay()
+    {
+        // CloneCard registers the clone and preserves its owner and mutability.
+        var duplicate = Owner?.Creature?.CombatState?.CloneCard(this);
+        if (duplicate is not ThermalVortexCard duplicateMonster)
+            return duplicate;
+
+        duplicateMonster.ResetAliceSpecialSummonQuota();
+        CyberDevourState.CopyForCombatClone(this, duplicate);
+        MonsterFieldUpgradeLockService.CopyForReplay(this, duplicate);
+        MonsterFieldDampenCompatibilityPatch.CopyRestoreLevelForReplay(this, duplicate);
+        return duplicate;
     }
 
     protected override CardLocation GetResultLocationForCardPlay()
