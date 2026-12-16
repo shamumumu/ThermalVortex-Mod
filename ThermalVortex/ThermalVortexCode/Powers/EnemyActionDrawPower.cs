@@ -35,7 +35,7 @@ internal readonly struct EnemyActionSummary(
     public bool HasTriggers => Kind != EnemyActionKind.None && AnyCount > 0;
 }
 
-public abstract class EnemyActionDrawPower : ThermalVortexPower, IMonsterFieldLeaveListener
+public abstract class EnemyActionDrawPower : ThermalVortexPower, IMonsterFieldLeaveResolvedListener
 {
     private List<DrawSource> _sourceMonsters = [];
 
@@ -48,15 +48,6 @@ public abstract class EnemyActionDrawPower : ThermalVortexPower, IMonsterFieldLe
     {
         base.DeepCloneFields();
         _sourceMonsters = [.. _sourceMonsters];
-    }
-
-    internal bool BindSource(CardModel sourceMonster)
-    {
-        if (sourceMonster is null || _sourceMonsters.Any(entry => ReferenceEquals(entry.Card, sourceMonster)))
-            return false;
-
-        _sourceMonsters.Add(new DrawSource(sourceMonster, 1));
-        return true;
     }
 
     internal int SetSourceCount(CardModel sourceMonster, int count)
@@ -91,13 +82,16 @@ public abstract class EnemyActionDrawPower : ThermalVortexPower, IMonsterFieldLe
             return 0;
 
         var activeAmount = _sourceMonsters.Count > 0
-            ? _sourceMonsters.Where(entry => MonsterFieldService.IsOnField(entry.Card)).Sum(entry => entry.Count)
+            ? _sourceMonsters.Where(entry => IsActiveSource(entry.Card)).Sum(entry => entry.Count)
             : Amount;
         return Owner?.Player is null ? 0 : activeAmount * triggerCount;
     }
 
-    public async Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
+    public async Task AfterMonsterLeftFieldResolved(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
     {
+        if (IsActiveSource(leaveEvent.Card))
+            return;
+
         var removed = -SetSourceCount(leaveEvent.Card, 0);
         if (removed <= 0)
             return;
@@ -107,6 +101,9 @@ public abstract class EnemyActionDrawPower : ThermalVortexPower, IMonsterFieldLe
         else
             await ThermalVortexCommandCompat.ModifyPowerAmount(ctx, this, -removed, Applier, null, false);
     }
+
+    private bool IsActiveSource(CardModel source) => MonsterFieldService.IsOnField(source)
+        && SharedMonsterField.Contains(Owner?.Player, source.Owner);
 
     public override Task AfterPowerAmountChanged(
         PlayerChoiceContext ctx,

@@ -25,11 +25,11 @@
     "THERMALVORTEX_DEVOUR_STATUS.upkeepVulnerableAll": "Apply {Amount} Vulnerable to all enemies at turn start",
     "THERMALVORTEX_DEVOUR_STATUS.materialDamage": "When used as Material, choose 1 enemy and deal {Amount} damage",
     "THERMALVORTEX_DEVOUR_STATUS.faraEffect": "Cannot be targeted by enemy attacks; Special Summon this monster again after being used as Material",
-    "THERMALVORTEX_DEVOUR_STATUS.contractBook": "At turn start, gain 2 Energy and draw {DrawReduction} fewer cards normally; each inherited copy stacks and retains its source's upgraded draw reduction",
+    "THERMALVORTEX_DEVOUR_STATUS.contractBook": "At turn start, gain {EnergyGain} Energy and draw {DrawReduction} fewer cards normally. Each inherited copy stacks.",
     "THERMALVORTEX_DEVOUR_STATUS.badge": "DEV×{Count}",
     "THERMALVORTEX_DEVOUR_STATUS.pieceControl": "When Summoned, Sift {Amount}; preserve existing Draw order and shuffle the Discard pile below it if needed",
     "THERMALVORTEX_DEVOUR_STATUS.pieceDraw": "When Summoned, draw {Amount} cards",
     "THERMALVORTEX_DEVOUR_STATUS.pieceEnergy": "When Summoned, gain {Amount} Energy",
-    "THERMALVORTEX_DEVOUR_STATUS.pieceHeal": "When Summoned, heal the player for {Amount} HP",
-    "THERMALVORTEX_DEVOUR_STATUS.pieceFusion": "While fielded, whenever a friendly monster is Summoned, you may Fuse using hand and field materials. Once per event; each new Summon can trigger again"
+    "THERMALVORTEX_DEVOUR_STATUS.pieceHeal": "When Summoned, all your Millennium Cards have Retain this combat",
+    "THERMALVORTEX_DEVOUR_STATUS.pieceFusion": "When Summoned, any eligible monster can fulfill a Millennium Monster requirement for Fusion Materials this combat"
 }

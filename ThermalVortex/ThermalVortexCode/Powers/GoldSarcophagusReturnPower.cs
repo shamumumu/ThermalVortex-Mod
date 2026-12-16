@@ -4,6 +4,8 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
+using ThermalVortex.ThermalVortexCode.Cards;
+using ThermalVortex.ThermalVortexCode.MonsterField;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
@@ -40,7 +42,8 @@ public class GoldSarcophagusReturnPower : ThermalVortexPower
             return;
 
         var card = _sealedCard;
-        if (card.Pile?.Type == PileType.Exhaust)
+        if (!card.HasBeenRemovedFromState && MonsterFieldService.CaptureMaterialUseValidity(player)()
+            && CardSelectionHelper.IsCurrentPileCard(player, card, PileType.Exhaust))
             await CardPileCmd.Add(card, PileType.Hand, CardPilePosition.Top, this, false);
         await PowerCmd.Remove(this);
     }

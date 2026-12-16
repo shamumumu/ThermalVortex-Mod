@@ -16,57 +16,42 @@ public class CrushCardVirus : MainDeckCard
 
     public CrushCardVirus() : base(1, CardType.Skill, CardRarity.Rare, TargetType.AllEnemies)
     {
-        WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
+        WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"), NativeKeywordExplanation(CardKeyword.Exhaust));
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || MonsterFieldService.GetMonsters(Owner).Any());
+        base.IsPlayable && (Owner is null || SharedMonsterField.GetMonsters(Owner).Count > 0);
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var monsters = MonsterFieldService.GetMonsters(Owner).ToList();
-        var selectedMonsters = new List<CardModel>();
-        if (CurrentUpgradeLevel > 0)
-        {
-            selectedMonsters.AddRange(await CardSelectionHelper.ChooseMany(
-                ctx,
-                Owner,
-                monsters,
-                "THERMALVORTEX-CRUSH_CARD_VIRUS.selectionPrompt",
-                1,
-                monsters.Count,
-                false,
-                sourceCard: this));
-        }
-        else
-        {
-            var selected = await CardSelectionHelper.ChooseOne(
-                ctx,
-                Owner,
-                monsters,
-                "THERMALVORTEX-CRUSH_CARD_VIRUS.selectionPrompt",
-                false,
-                sourceCard: this);
-            if (selected is not null)
-                selectedMonsters.Add(selected);
-        }
-
-        selectedMonsters = selectedMonsters.Where(MonsterFieldService.IsOnField)
-            .Distinct(new ReferenceComparer<CardModel>()).ToList();
-        if (selectedMonsters.Count == 0)
+        var owner = Owner;
+        var monsters = SharedMonsterField.GetMonsters(owner);
+        if (monsters.Count == 0)
             return;
 
-        // Snapshot the shared amount before any loss or leave effect can
-        // change these monsters' maximum health or the enemy lineup.
-        var hpLoss = GetMaximumHealthTotal(selectedMonsters);
-        if (hpLoss <= 0)
+        var isValid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        var choice = await CardSelectionHelper.ChooseManyWithBack(ctx, owner, monsters,
+            "THERMALVORTEX-CRUSH_CARD_VIRUS.selectionPrompt", 1, CurrentUpgradeLevel > 0 ? monsters.Count : 1,
+            allowBack: false, requireManualConfirmation: CurrentUpgradeLevel > 0, sourceCard: this);
+        if (!choice.Confirmed || !isValid())
             return;
 
-        var enemies = Owner.Creature.CombatState.HittableEnemies.ToList();
-        await MonsterFieldHealthService.DamageMonsters(
-            ctx, selectedMonsters, hpLoss, this, MonsterFieldLeaveReason.FieldClear);
+        var payments = choice.Selection.Select(card => (Card: card, Controller: card.Owner,
+            IsCurrent: MonsterFieldHealthService.CaptureFieldIncarnation(card),
+            Life: GetMaximumHealthTotal([card]))).ToArray();
+        var enemies = owner.Creature.CombatState.HittableEnemies.ToList();
+        var hpLoss = 0;
+        foreach (var payment in payments)
+        {
+            bool CanPay() => isValid() && payment.IsCurrent() && ReferenceEquals(payment.Card.Owner, payment.Controller)
+                && SharedMonsterField.Contains(owner, payment.Controller);
+            if (await MonsterFieldService.TryPayMaterial(ctx, payment.Card, PileType.Exhaust, this,
+                MonsterFieldLeaveReason.Exhaust, CanPay, isValid))
+                hpLoss += payment.Life;
+        }
 
-        await ThermalVortexCombatVfx.LifeLossDamageAsync(ctx, this, play, enemies, hpLoss);
+        if (hpLoss > 0 && isValid())
+            await ThermalVortexCombatVfx.LifeLossDamageAsync(ctx, this, play, enemies, hpLoss);
     }
 
     internal static int GetMaximumHealthTotal(IEnumerable<CardModel> monsters) =>

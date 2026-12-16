@@ -74,6 +74,8 @@ internal static class MonsterFieldEventService
     internal static void NotifyMonsterEnteredField(MonsterFieldEnterEvent enterEvent)
     {
         NotifyVisual(MonsterEnteredVisual, enterEvent, "entry");
+        if (MonsterSummonEffects.IsSuppressed(enterEvent.Card))
+            return;
 
         var owner = TryGetOwner(enterEvent.Card);
         var combat = owner?.Creature?.CombatState;
@@ -116,11 +118,30 @@ internal static class MonsterFieldEventService
         if (enterEvent.Card is IMonsterFieldEnterResolvedListener cardListener)
             listeners.Add(cardListener);
 
+        var sameEntry = MonsterFieldService.CaptureSharedFieldTarget(owner, enterEvent.Card);
         foreach (var listener in listeners)
         {
+            if (!sameEntry() || !owner.Creature.IsAlive)
+                break;
             using var effectSource = EnterListenerSource(listener);
             await listener.AfterMonsterEnteredFieldResolved(ctx, enterEvent);
         }
+    }
+
+    // A shared-field payment belongs to the acting player. A dead controller
+    // still owns the destination pile, but no longer receives personal effects.
+    private static Func<bool> CapturePayment(MonsterFieldLeaveEvent departure)
+    {
+        if (!departure.WasUsedAsMaterial)
+            return null;
+        var payer = departure.Source switch
+        {
+            CardModel card => TryGetOwner(card),
+            RelicModel relic => relic.Owner,
+            PowerModel power => power.Owner?.Player,
+            _ => TryGetOwner(departure.Card)
+        };
+        return MonsterFieldService.CaptureMaterialUseValidity(payer);
     }
 
     internal static async Task NotifyMonsterLeavingField(
@@ -133,9 +154,7 @@ internal static class MonsterFieldEventService
         if (combat is null)
             return;
 
-        var isMaterialUseValid = leaveEvent.WasUsedAsMaterial
-            ? MonsterFieldService.CaptureMaterialUseValidity(owner)
-            : null;
+        var isMaterialUseValid = CapturePayment(leaveEvent);
 
         var listeners = combat.Creatures
             .SelectMany(creature => creature.Powers)
@@ -143,7 +162,7 @@ internal static class MonsterFieldEventService
             .Cast<IMonsterFieldLeaveListener>()
             .ToList();
 
-        if (leaveEvent.Card is IMonsterFieldLeaveListener cardListener)
+        if (owner.Creature.IsAlive && leaveEvent.Card is IMonsterFieldLeaveListener cardListener)
             listeners.Add(cardListener);
 
         foreach (var listener in listeners)
@@ -151,11 +170,13 @@ internal static class MonsterFieldEventService
             if (isMaterialUseValid?.Invoke() == false || canLeave?.Invoke() == false)
                 return;
 
+            if (listener is PowerModel { Owner.IsDead: true })
+                continue;
             using var effectSource = EnterListenerSource(listener);
             await listener.AfterMonsterLeftField(ctx, leaveEvent);
         }
 
-        if (isMaterialUseValid?.Invoke() == false || canLeave?.Invoke() == false)
+        if (isMaterialUseValid?.Invoke() == false || canLeave?.Invoke() == false || !owner.Creature.IsAlive)
             return;
 
         using (AshBlossomActionNegation.EnterSource(leaveEvent.Card))
@@ -191,40 +212,47 @@ internal static class MonsterFieldEventService
 
     internal static async Task NotifyMonsterLeftFieldResolved(
         PlayerChoiceContext ctx,
-        MonsterFieldLeaveEvent leaveEvent)
+        MonsterFieldLeaveEvent leaveEvent,
+        Func<bool> isOperationValid = null)
     {
         var owner = TryGetOwner(leaveEvent.Card);
         var combat = owner?.Creature?.CombatState;
         if (combat is null)
             return;
 
-        var isMaterialUseValid = leaveEvent.WasUsedAsMaterial
-            ? MonsterFieldService.CaptureMaterialUseValidity(owner)
-            : null;
+        var isMaterialUseValid = CapturePayment(leaveEvent);
 
+        if (leaveEvent.WasUsedAsMaterial && isMaterialUseValid?.Invoke() != false && isOperationValid?.Invoke() != false)
+            await MonsterSummonEffects.CommitMaterialEffects(leaveEvent.Card);
         var listeners = combat.Creatures
             .SelectMany(creature => creature.Powers)
             .OfType<IMonsterFieldLeaveResolvedListener>()
             .Cast<IMonsterFieldLeaveResolvedListener>()
             .ToList();
 
-        if (leaveEvent.Card is IMonsterFieldLeaveResolvedListener cardListener)
+        bool CanResolve() => isMaterialUseValid?.Invoke() != false && isOperationValid?.Invoke() != false;
+        if (owner.Creature.IsAlive && leaveEvent.Card is IMonsterFieldLeaveResolvedListener cardListener)
             listeners.Add(cardListener);
 
         foreach (var listener in listeners)
         {
-            if (isMaterialUseValid?.Invoke() == false)
-                return;
-
+            if (!CanResolve())
+                break;
+            if (listener is PowerModel { Owner.IsDead: true })
+                continue;
             using var effectSource = EnterListenerSource(listener);
             await listener.AfterMonsterLeftFieldResolved(ctx, leaveEvent);
         }
 
-        if (isMaterialUseValid?.Invoke() == false)
-            return;
-
-        using (AshBlossomActionNegation.EnterSource(leaveEvent.Card))
+        if (CanResolve() && owner.Creature.IsAlive)
+        {
+            using var source = AshBlossomActionNegation.EnterSource(leaveEvent.Card);
             await CyberDevourState.TriggerLeftResolvedEffects(ctx, leaveEvent);
+        }
+
+        // Once a material left, survivor auras must be recomputed even if
+        // the payer died in one of the callbacks.
+        await MonsterFieldOngoingEffects.SynchronizeBoardPowers(ctx, owner);
     }
 
     internal static async Task NotifyOffFieldMaterialUseResolved(
@@ -235,6 +263,7 @@ internal static class MonsterFieldEventService
         if (!leaveEvent.WasUsedAsMaterial || !isMaterialUseValid())
             return;
 
+        await MonsterSummonEffects.CommitMaterialEffects(leaveEvent.Card);
         if (leaveEvent.Card is IMonsterFieldLeaveResolvedListener cardListener)
         {
             using var effectSource = EnterListenerSource(cardListener);

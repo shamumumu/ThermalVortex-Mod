@@ -10,7 +10,7 @@ public class GrenMajuDaEiza : MonsterCard
 {
     public const int BaseMaxHp = 6;
     private const int DamagePerExhaustedCard = 2;
-    private const int UpgradedDamagePerExhaustedCard = 3;
+    private const int UpgradedDamagePerExhaustedCard = 4;
     public override string CustomPortraitPath => "gren_maju_da_eiza.png".BigCardImagePath();
     public override string PortraitPath => "gren_maju_da_eiza.png".CardImagePath();
     public override string BetaPortraitPath => "gren_maju_da_eiza.png".CardImagePath();

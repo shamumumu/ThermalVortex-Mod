@@ -32,7 +32,7 @@ public class CyberDragonInfinityPower : ThermalVortexPower
 
         foreach (var infinity in devourers)
         {
-            if (!MonsterFieldService.IsOnField(infinity))
+            if (!MonsterFieldService.IsOnField(infinity) || !ReferenceEquals(infinity.Owner, player))
                 continue;
             Flash();
             var damage = CyberDevourState.GetInheritedAttackContribution(infinity);
@@ -41,6 +41,8 @@ public class CyberDragonInfinityPower : ThermalVortexPower
 
             var target = SelectRandomEnemy();
             if (target is not null)
+            {
+                CyberFieldVfx.Strike(infinity, target);
                 await ThermalVortexCombatVfx.EffectDamageAsync(
                     ctx,
                     target,
@@ -48,21 +50,28 @@ public class CyberDragonInfinityPower : ThermalVortexPower
                     ValueProp.Unpowered,
                     Owner,
                     infinity);
+            }
         }
     }
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
     {
-        if (combatSide != Owner.Side || Owner?.Player is null)
+        if (combatSide != Owner.Side || Owner?.Player is null || !creatures.Contains(Owner))
             return;
 
-        foreach (var infinity in GetFieldDevourers(Owner.Player).ToList())
+        var player = Owner.Player;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(player);
+        var sources = GetFieldDevourers(player).Select(card => (Card: card,
+            IsCurrent: MonsterFieldService.CaptureSharedFieldTarget(player, card))).ToArray();
+        foreach (var (infinity, isCurrent) in sources)
         {
-            if (!MonsterFieldService.IsOnField(infinity))
+            if (!valid())
+                return;
+            if (!isCurrent() || !IsDevourer(infinity))
                 continue;
 
             Flash();
-            var targets = MonsterFieldService.GetMonsters(Owner.Player)
+            var targets = SharedMonsterField.GetMonsters(Owner.Player)
                 .Where(card => !ReferenceEquals(card, infinity))
                 .ToList();
             if (targets.Count == 0)
@@ -76,29 +85,41 @@ public class CyberDragonInfinityPower : ThermalVortexPower
                 continue;
             }
 
-            var victim = Owner.Player.RunState.Rng.CombatCardSelection.NextItem(targets);
-            CyberDevourState.Absorb(infinity, victim);
-            // Bind ongoing inherited abilities immediately, without executing
-            // any summon or turn-start rewards during this turn-end devour.
-            await CyberDevourState.SynchronizePersistentEffects(ctx, infinity);
-            await MonsterFieldService.SendToExhaust(ctx, [victim], this, MonsterFieldLeaveReason.Exhaust);
+            var victim = player.RunState.Rng.CombatCardSelection.NextItem(targets);
+            var currentVictim = MonsterFieldService.CaptureSharedFieldTarget(player, victim);
+            bool CanPay() => valid() && isCurrent() && currentVictim() && IsDevourer(infinity);
+            var contribution = CyberDevourState.CaptureDevourContribution(victim);
+            var offering = CyberFieldVfx.Capture(victim);
+            // Apply growth after actual departure, before the gate can reuse the
+            // physical victim. Never absorb a replacement or a failed payment.
+            await MonsterFieldService.TryPayMaterial(ctx, victim, PileType.Exhaust, this,
+                MonsterFieldLeaveReason.Exhaust, CanPay, valid, async () =>
+                {
+                    if (!valid() || !isCurrent())
+                        return;
+                    CyberDevourState.Absorb(infinity, contribution);
+                    CyberFieldVfx.Absorb(offering, infinity, isCurrent);
+                    await CyberDevourState.SynchronizePersistentEffects(ctx, infinity);
+                });
         }
 
-        if (GetFieldDevourers(Owner.Player).Count == 0)
+        if (GetFieldDevourers(Owner.Player).Count == 0
+            && ReferenceEquals(Owner.GetPower<CyberDragonInfinityPower>(), this))
             await PowerCmd.Remove(this);
     }
 
     private IReadOnlyList<CardModel> GetFieldDevourers(Player player) =>
         MonsterFieldService.GetMonsters(player)
-            .Where(card => card is CyberDragonInfinity
-                || CyberDevourState.HasInheritedInfinityAbility(card)
-                || card is ChaosPhantom phantom
-                    && phantom.HasCompleteCopyEffect<CyberInfinityDevourEffect>())
+            .Where(IsDevourer)
             .ToList();
+
+    internal static bool IsDevourer(CardModel card) => card is CyberDragonInfinity
+        || CyberDevourState.HasInheritedInfinityAbility(card)
+        || card is ChaosPhantom phantom && phantom.HasCompleteCopyEffect<CyberInfinityDevourEffect>();
 
     private Creature SelectRandomEnemy()
     {
-        var enemies = Owner?.CombatState?.HittableEnemies.ToList();
+        var enemies = Owner?.CombatState?.HittableEnemies.Where(enemy => enemy.IsAlive).ToList();
         if (enemies is null || enemies.Count == 0)
             return null;
 

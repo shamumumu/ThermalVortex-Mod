@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -30,7 +31,7 @@ public class FurnaceStartupPower : ThermalVortexPower, IMonsterFieldEnterResolve
     internal async Task TryTriggerForSummon(PlayerChoiceContext ctx, CardModel card)
     {
         var combatState = Owner?.Player?.PlayerCombatState;
-        if (combatState is null)
+        if (combatState is null || !Owner.IsAlive || CombatManager.Instance?.IsPartOfPlayerTurn(Owner.Player) != true)
             return;
 
         if (!ReferenceEquals(_turnCombatState, combatState)
@@ -44,11 +45,15 @@ public class FurnaceStartupPower : ThermalVortexPower, IMonsterFieldEnterResolve
         if (!_triggeredThisTurn
             && Amount > 0
             && ReferenceEquals(Owner.GetPower<FurnaceStartupPower>(), this)
-            && card?.Owner?.Creature == Owner
+            && card?.Owner is { } controller
+            && SharedMonsterField.Contains(Owner.Player, controller)
             && MonsterFieldService.IsOnField(card))
         {
             _triggeredThisTurn = true;
-            await CardPileCmd.Draw(ctx, Amount, card.Owner, false);
+            var player = Owner.Player;
+            var amount = Amount;
+            await MonsterSummonEffects.AfterEffect(ctx, player, this,
+                () => CardPileCmd.Draw(ctx, amount, player, false));
         }
     }
 

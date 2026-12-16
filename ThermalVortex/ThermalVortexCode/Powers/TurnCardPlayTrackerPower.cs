@@ -17,7 +17,7 @@ public class TurnCardPlayTrackerPower : ThermalVortexPower
 
     public override Task AfterCardPlayed(PlayerChoiceContext ctx, CardPlay cardPlay)
     {
-        if (cardPlay.Card.Owner?.Creature == Owner
+        if (cardPlay.Player?.Creature == Owner
             && !CardPlayCountExemption.IsExempt(cardPlay))
         {
             CardsPlayedThisTurn++;

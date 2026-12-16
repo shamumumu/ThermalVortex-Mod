@@ -168,8 +168,9 @@ public class MillenniumSleepingTablet : MonsterCard, IMillenniumCard, IMillenniu
     public override string BetaPortraitPath => "millennium_sleeping_tablet.png".CardImagePath();
     public override int MonsterMaxHp => BaseMaxHp;
 
-    public MillenniumSleepingTablet() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
+    public MillenniumSleepingTablet() : base(2, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
+        WithCostUpgradeBy(-1);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             KeywordExplanation("THERMALVORTEX-SEALED_MILLENNIUM_PIECE"));
@@ -182,21 +183,20 @@ public class MillenniumSleepingTablet : MonsterCard, IMillenniumCard, IMillenniu
 
     public IEnumerable<ICyberCopyableEffect> CreateChaosPhantomCopyableEffects()
     {
-        yield return new ChaosPhantomSleepingTabletTransitionEffect(CurrentUpgradeLevel > 0);
+        yield return new ChaosPhantomSleepingTabletTransitionEffect();
     }
 
     public async Task AfterMonsterEnteredFieldResolved(
         PlayerChoiceContext ctx,
         MonsterFieldEnterEvent enterEvent)
     {
-        if (!MonsterFieldService.IsOnField(enterEvent.Card))
+        if (MonsterSummonEffects.IsStageReplay(enterEvent.Card)
+            || !MonsterFieldService.IsOnField(enterEvent.Card))
             return;
 
         await ThermalVortexCommandCompat.ApplyPower<MillenniumSleepingTabletPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
-        Owner.Creature.GetPower<MillenniumSleepingTabletPower>()?.Bind(enterEvent.Card, CurrentUpgradeLevel > 0);
+        Owner.Creature.GetPower<MillenniumSleepingTabletPower>()?.Bind(enterEvent.Card);
     }
-
-    protected override void OnUpgrade() => ConstructedUpgrade();
 }
 
 public class MillenniumPartner : MainDeckCard, IMillenniumCard

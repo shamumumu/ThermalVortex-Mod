@@ -114,7 +114,7 @@ if ($IncludeResources) {
     foreach ($resourceFile in Get-ChildItem -LiteralPath $resolvedResourceRoot -Recurse -File -Force) {
         $relativePath = $resourceFile.FullName.Substring($resourcePrefix.Length)
         $normalizedRelativePath = $relativePath.Replace('\', '/')
-        if ($resourceFile.Name -match '\.bak(?:-|$)' -or $normalizedRelativePath.StartsWith('images/charui/character_select_bg_yugi_loop/', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if ($resourceFile.Name -match '\.bak(?:-|$)|\.(?:orig|tmp)$' -or $normalizedRelativePath.StartsWith('images/charui/character_select_bg_yugi_loop/', [StringComparison]::OrdinalIgnoreCase)) { continue }
         $stagedPath = Join-Path $stagedResourceRoot $relativePath
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $stagedPath))
         Copy-Item -LiteralPath $resourceFile.FullName -Destination $stagedPath

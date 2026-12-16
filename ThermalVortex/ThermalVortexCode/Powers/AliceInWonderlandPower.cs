@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.Models;
 using System.Runtime.CompilerServices;
 using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.MonsterField;
+using ThermalVortex.ThermalVortexCode.Patches;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
@@ -18,7 +19,20 @@ public class AliceInWonderlandPower : ThermalVortexPower
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Counter;
 
-    public override async Task AfterCardExhausted(PlayerChoiceContext ctx, CardModel card, bool causedByEthereal)
+    public override Task AfterCardExhausted(PlayerChoiceContext ctx, CardModel card, bool causedByEthereal)
+    {
+        if (Owner?.Player is not { } player || CombatManager.Instance?.IsPartOfPlayerTurn(player) != true
+            || card is not ThermalVortexCard monster || card is WingedDragonOfRaSphereMode
+            || !MonsterFieldService.IsFieldMonster(card)
+            || !NativeExhaustSettlementPatch.CanClaimCard(card, player)
+            || RevivalAttempt.IsReserved(card) || !monster.HasAliceSpecialSummonQuota(Amount))
+            return Task.CompletedTask;
+
+        return MonsterSummonEffects.AfterEffect(ctx, player, this, () => TryRevive(ctx, card),
+            MonsterSummonEffects.CaptureStay(card));
+    }
+
+    private async Task TryRevive(PlayerChoiceContext ctx, CardModel card)
     {
         var player = Owner?.Player;
         var combat = Owner?.CombatState;
@@ -51,26 +65,46 @@ public class AliceInWonderlandPower : ThermalVortexPower
             || !IsCurrentAttempt()
             || !MonsterFieldService.IsFieldMonster(card)
             || card is WingedDragonOfRaSphereMode
-            || card.HasBeenRemovedFromState
             || card.Pile?.Type != PileType.Exhaust)
         {
             return;
         }
 
-        using var currentAttempt = RevivalAttempt.Begin(card, player);
-        attempt = currentAttempt;
-        if (!monster.TryConsumeAliceSpecialSummonQuota(Amount))
+        if (!monster.HasAliceSpecialSummonQuota(Amount))
             return;
 
-        // Spend the per-turn quota before paying life or attempting the replay.
-        // A failed attempt still spends one of this instance's opportunities.
+        using var currentAttempt = RevivalAttempt.TryBegin(card, player);
+        if (currentAttempt is null)
+            return;
+        attempt = currentAttempt;
+        var restoreStay = MonsterSummonEffects.CaptureStayRollback(card);
+        var restoreGate = DimensionGatePower.CaptureRollback(card);
+
         Flash();
+        var beforePayment = Owner.CurrentHp;
         await CreatureCmd.SetCurrentHp(Owner, Math.Max(0, Owner.CurrentHp - LifeLoss));
+        if (Owner.CurrentHp < beforePayment)
+            Vfx.AliceStitchVfx.Signal(this);
         if (!IsCurrentAttempt() || !MonsterFieldService.CanPlaceOnField(card)
             || playerCombat.Hand.Cards.Count >= CardPile.MaxCardsInHand)
             return;
 
         var played = false;
+        void CountRevival(MonsterFieldEnterEvent entry)
+        {
+            // Entry precedes summon effects that may exhaust this monster again.
+            if (ReferenceEquals(entry.Card, card)
+                && ReferenceEquals(card.Owner, player)
+                && ReferenceEquals(player.Creature.CombatState, combat)
+                && ReferenceEquals(player.PlayerCombatState, playerCombat)
+                && playerCombat.TurnNumber == turnNumber
+                && currentAttempt.TryConfirmFieldEntry())
+            {
+                monster.RecordAliceSpecialSummon();
+                Vfx.AliceStitchVfx.Signal(this, card);
+            }
+        }
+
         var extraMonster = card as XyzMonsterCard;
         // Reuse the consumed entity and its materials, upgrades and inherited
         // effects. This authorization belongs only to Alice's immediate play;
@@ -105,10 +139,16 @@ public class AliceInWonderlandPower : ThermalVortexPower
                     && card.Pile?.Type == PileType.Exhaust,
                 canExecute: () => IsCurrentAttempt()
                     && attempt.OwnsHandCard,
-                isOperationValid: IsCurrentAttempt);
+                isOperationValid: IsCurrentAttempt,
+                onAutoPlayStarting: () =>
+                {
+                    currentAttempt.BeginAutoPlay();
+                    MonsterFieldEventService.MonsterEnteredVisual += CountRevival;
+                });
         }
         finally
         {
+            MonsterFieldEventService.MonsterEnteredVisual -= CountRevival;
             attempt.ClearExtraMonsterAuthorization();
             if (attempt.OwnsHandCard && !played && !card.HasBeenRemovedFromState
                 && ReferenceEquals(player.PlayerCombatState, playerCombat)
@@ -116,9 +156,14 @@ public class AliceInWonderlandPower : ThermalVortexPower
                 && !MonsterFieldService.IsOnField(card))
             {
                 MonsterFieldService.UnmarkPending(card);
-                // Restore the original exhaust without publishing a second
-                // exhaust event or changing its already-spent Alice quota.
-                await CardPileCmd.Add(card, PileType.Exhaust, CardPilePosition.Top, this, false);
+                // Restore the original exhaust without publishing a second exhaust event.
+                var result = await CardPileCmd.Add(card, PileType.Exhaust, CardPilePosition.Top, this, false);
+                if (result.success && ReferenceEquals(result.cardAdded, card)
+                    && ReferenceEquals(card.Owner, player) && card.Pile?.Type == PileType.Exhaust)
+                {
+                    restoreStay();
+                    restoreGate();
+                }
             }
         }
     }
@@ -137,6 +182,8 @@ public class AliceInWonderlandPower : ThermalVortexPower
         private bool _expectExhaustRemoval;
         private bool _expectHandEntry;
         private bool _ownsHandCard;
+        private bool _autoPlayStarted;
+        private bool _quotaReserved = true;
 
         private RevivalAttempt(CardModel card, Player player, AttemptState state)
         {
@@ -149,10 +196,15 @@ public class AliceInWonderlandPower : ThermalVortexPower
             _hand.CardRemoved += OnHandRemoved;
         }
 
-        internal static RevivalAttempt Begin(CardModel card, Player player)
+        internal static bool IsReserved(CardModel card) =>
+            Active.TryGetValue(card, out var state) && state.Current?.HoldsReservation == true;
+
+        internal static RevivalAttempt TryBegin(CardModel card, Player player)
         {
             var state = Active.GetValue(card, _ => new AttemptState());
-            state.Current?.Invalidate();
+            if (state.Current?.HoldsReservation == true)
+                return null;
+
             var attempt = new RevivalAttempt(card, player, state);
             state.Current = attempt;
             return attempt;
@@ -162,6 +214,22 @@ public class AliceInWonderlandPower : ThermalVortexPower
         internal bool IsValid => !_invalid && IsLatest;
         internal bool OwnsHandCard => IsValid && _ownsHandCard
             && ReferenceEquals(_card.Pile, _hand);
+
+        // Native AutoPlay can move a rejected card back to Exhaust and publish
+        // another exhaust event before returning to this attempt.
+        private bool HoldsReservation => _quotaReserved && (IsValid || _autoPlayStarted);
+
+        internal void BeginAutoPlay() => _autoPlayStarted = true;
+
+        internal bool TryConfirmFieldEntry()
+        {
+            // AutoPlay has already removed the card from hand at this point.
+            if (!_quotaReserved || !IsLatest)
+                return false;
+
+            _quotaReserved = false;
+            return true;
+        }
 
         internal void AuthorizeExtraMonster()
         {

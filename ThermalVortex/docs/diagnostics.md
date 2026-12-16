@@ -1,6 +1,6 @@
 # 武藤游戏构建、安装与精准探针
 
-整理日期：2026-09-13。本文依据当前 [构建入口](../scripts/build-mod.ps1)、[项目文件](../ThermalVortex.csproj)、[安装器](../scripts/install-mod.ps1)、[测试运行器](../scripts/playtest.ps1)、[互斥模块](../scripts/ModLifecycle.psm1) 和 [探针宿主](../ThermalVortexCode/Diagnostics/TaskProbeHost.cs)。仅在需要构建、安装、精准探针或恢复时读取对应小节；操作授权、文案保护与默认验证范围见 [工作约定](../../AGENTS.md)。
+本文依据当前 [构建入口](../scripts/build-mod.ps1)、[项目文件](../ThermalVortex.csproj)、[安装器](../scripts/install-mod.ps1)、[测试运行器](../scripts/playtest.ps1)、[互斥模块](../scripts/ModLifecycle.psm1) 和 [探针宿主](../ThermalVortexCode/Diagnostics/TaskProbeHost.cs)。仅在需要构建、安装、精准探针或恢复时读取对应小节；操作授权、文案保护与默认验证范围见 [工作约定](../../AGENTS.md)。
 
 ## 普通构建
 
@@ -40,7 +40,7 @@ $preparedInstall = & .\ThermalVortex\scripts\install-mod.ps1 -PrepareOnly
 | --- | --- |
 | `PrepareOnly` | 仅准备安装产物；允许游戏运行。 |
 | `PreparedInstall` | 提交准备目录，仅可另传两个锁等待参数，禁止覆盖准备时的配置、构建器、游戏／目标目录、资源、探针或 restore 参数。 |
-| `IncludeResources` | 准备时构建并打包一次 PCK；不传则仅安装 DLL、PDB、Mod JSON，并核对已有 PCK 未改变。 |
+| `IncludeResources` | 准备时构建并打包一次 PCK；不传则仅安装 DLL、PDB、Mod JSON，并核对已有 PCK 未改变。目标缺少 PCK 时，提交前拒绝代码安装，需重新准备含资源的安装。 |
 | `Configuration` | 构建配置，默认 `Debug`。 |
 | `DotNetPath` | 可覆盖本机 .NET；默认寻找工作区 `.tools/dotnet`。 |
 | `Sts2Path` | 可覆盖供项目使用的游戏路径。 |
@@ -53,7 +53,7 @@ $preparedInstall = & .\ThermalVortex\scripts\install-mod.ps1 -PrepareOnly
 准备阶段：
 
 1. 解析项目与固定安装目标，在工作区已忽略的 `.codex-temp/prepared-installs/ThermalVortex-install-<guid>/` 中创建本次独立目录。
-2. 通过共用入口构建，只有依赖状态符合条件时 restore。资源准备会创建暂存目录，排除 `.bak`／`.bak-*` 文件以及 `images/charui/character_select_bg_yugi_loop/`，使用 `ThermalVortex` 资源前缀，只打包一次。普通资源使用 PckPacker；存在其不支持的 `.tscn`／`.gdshader`／`.gdscript`／`.gdextension` 时，由 `scripts/pack-native-resources.ps1` 在独立临时 Godot 工程中导入图片，再用原生 PCKPacker 打包原资源、导入映射和导入产物。临时 `project.godot` 不进入 Mod PCK，Godot 退出码及日志保留在工作区 `.codex-temp`。
+2. 通过共用入口构建，只有依赖状态符合条件时 restore。资源准备会创建暂存目录，排除 `.bak`／`.bak-*` 、`.orig`、`.tmp` 文件以及 `images/charui/character_select_bg_yugi_loop/`，使用 `ThermalVortex` 资源前缀，只打包一次。普通资源使用 PckPacker；存在其不支持的 `.tscn`／`.gdshader`／`.gdscript`／`.gdextension` 时，由 `scripts/pack-native-resources.ps1` 在独立临时 Godot 工程中导入图片，再用原生 PCKPacker 打包原资源、导入映射和导入产物。临时 `project.godot` 不进入 Mod PCK，Godot 退出码及日志保留在工作区 `.codex-temp`。
 3. 将 DLL、PDB、Mod JSON 和本次可选的 PCK 冻结在准备目录的 `build/` 下。`prepared-install.json` 固定记录项目、目标目录、配置、资源／探针属性和文件 SHA-256，旁边的 `prepared-install.sha256` 用于检查清单完整性。
 4. 准备失败清理本次目录，成功则保留至提交。准备产物不保存关闭授权，也不触发后台安装；准备后源码继续修改，应重新准备，清单不证明产物只含本任务改动。
 
@@ -65,7 +65,7 @@ $preparedInstall = & .\ThermalVortex\scripts\install-mod.ps1 -PrepareOnly
 2. 获取该目标 Mod 目录互斥锁，等待后再次检查游戏。目标取自准备清单，提交参数不能将产物改装到另一目录。
 3. 备份本次目标文件集，所有真实文件操作复用受保护函数。每次向真实目录暂存复制前检查游戏，核对临时文件 SHA-256，原子替换前再检查，替换后核对源／目标 SHA-256；删除目标文件前同样检查。代码安装保留已有 PCK。
 4. 某一步失败时保留原错误，无活游戏才尝试回滚；回滚与测试备份恢复复用同样的逐文件保护。出现新游戏立即停止后续替换或删除，并报告恢复未完成，不能保证多文件安装必定整体回滚。
-5. 对通过校验并进入提交的产物，结束时释放互斥锁并清理本次准备目录；校验未通过的输入不会进入提交清理。提交被活游戏阻塞后不保留后台续装意图，后续需在无活游戏时重新完成已明确授权的安装。
+5. 提交结束时释放互斥锁。取得锁后，若在替换前停下，或安装完成、原文件已全部恢复，清理本次准备目录。若进入替换后因活游戏停止或回滚未完成，保留准备目录中的 `installed-backup/recovery.json` 和已校验备份，并报告路径。清单记录目标目录、原本存在的文件和 SHA-256，以及原本不存在的文件。该准备目录保留用于恢复，新的安装需要新准备目录。预检校验未通过或未取得互斥锁时保留准备目录。
 
 单个文件替换与多个文件组成的安装集是两个层次。进程检查也是离散检查，不能声称脚本会连续监控并拦住任何瞬间的新启动。若新游戏阻止恢复，不能假定真实 Mod 已回到安装前状态，应在游戏关闭后重新完成明确授权的安装。
 

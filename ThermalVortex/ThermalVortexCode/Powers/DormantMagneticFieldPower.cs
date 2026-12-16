@@ -34,7 +34,15 @@ public class DormantMagneticFieldPower : ThermalVortexPower
         if (blockToLose > 0)
             await CreatureCmd.LoseBlock(new BlockingPlayerChoiceContext(), Owner, blockToLose, remover: null);
 
-        if (Amount <= 1)
+        await ConsumeLayer(creature);
+    }
+
+    internal async Task ConsumeLayer(Creature creature)
+    {
+        if (Amount <= 0 || !ReferenceEquals(creature.GetPower<DormantMagneticFieldPower>(), this))
+            return;
+
+        if (Amount == 1)
             await PowerCmd.Remove(this);
         else
             await ThermalVortexCommandCompat.ModifyPowerAmount(null, this, -1, Owner, null, false);

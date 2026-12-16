@@ -1,6 +1,7 @@
 using HarmonyLib;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Models;
@@ -86,7 +87,14 @@ internal static class ExtraDeckUpgradeApplyPatch
 
     private static void TryWriteBack(CardModel card)
     {
-        if (ExtraDeckSelectionProxyScope.TryGetUpgradeTarget(card, out var core, out var index))
-            core.TryUpdateExtraDeckUpgrade(index, card.CurrentUpgradeLevel);
+        // Single-card Upgrade delegates to the batch overload. Only the first
+        // successful write-back records a detached proxy, never a native Deck card.
+        if (!ExtraDeckSelectionProxyScope.TryGetUpgradeTarget(card, out var core, out var index)
+            || !core.TryUpdateExtraDeckUpgrade(index, card.CurrentUpgradeLevel)
+            || card.Pile?.Type == PileType.Deck)
+            return;
+
+        var player = card.Owner;
+        player.RunState.CurrentMapPointHistoryEntry?.GetEntry(player.NetId)?.UpgradedCards.Add(card.Id);
     }
 }

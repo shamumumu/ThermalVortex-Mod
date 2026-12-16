@@ -26,17 +26,14 @@ public class FusionGatePower : ThermalVortexPower
             return;
 
         Flash();
+        Vfx.DuelEnvironmentVfx.OnGate(Owner);
         await LoseHp(_lifeLoss);
         if (Owner.CurrentHp <= 0)
             return;
 
-        var summoned = false;
         var core = TryGetCore(player);
         if (core?.CanFusionGateSummon == true)
-            summoned = await core.FusionGateSummon(ctx);
-
-        if (!summoned && Owner.CurrentHp > 0)
-            await LoseHp(_lifeLoss);
+            await core.FusionGateSummon(ctx);
     }
 
     private async Task LoseHp(int amount)
@@ -48,7 +45,7 @@ public class FusionGatePower : ThermalVortexPower
     {
         try
         {
-            return player?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(player);
         }
         catch
         {

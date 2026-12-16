@@ -10,6 +10,7 @@ namespace ThermalVortex.ThermalVortexCode.Powers;
 public class FutureFusionPower : ThermalVortexPower
 {
     private List<ExtraDeckReservation> _reservedSummons = [];
+    internal int PendingSummons => _reservedSummons.Count;
 
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Counter;
@@ -79,7 +80,7 @@ public class FutureFusionPower : ThermalVortexPower
     {
         try
         {
-            return player?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(player);
         }
         catch
         {

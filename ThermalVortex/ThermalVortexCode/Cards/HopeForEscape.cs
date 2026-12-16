@@ -1,4 +1,5 @@
 using BaseLib.Utils;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
@@ -13,7 +14,7 @@ public class HopeForEscape : MainDeckCard
     public override string PortraitPath => "hope_for_escape.png".CardImagePath();
     public override string BetaPortraitPath => "hope_for_escape.png".CardImagePath();
 
-    public HopeForEscape() : base(2, CardType.Skill, CardRarity.Rare, TargetType.Self)
+    public HopeForEscape() : base(1, CardType.Skill, CardRarity.Rare, TargetType.Self)
     {
         WithCostUpgradeBy(-1);
         WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
@@ -29,6 +30,9 @@ public class HopeForEscape : MainDeckCard
         var draw = CalculateDrawCount(creature.CurrentHp, maxHp);
         if (draw > 0)
             await CardPileCmd.Draw(ctx, draw, Owner, false);
+
+        if (CombatManager.Instance?.IsOverOrEnding == true || ExodiaTorso.IsVictoryResolving(Owner))
+            return;
 
         var lifeLoss = CalculateLifeLoss(maxHp);
         if (lifeLoss > 0)

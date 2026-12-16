@@ -4,13 +4,14 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.Relics;
+using ThermalVortex.ThermalVortexCode.MonsterField;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
 public class PotOfExtravagance : MainDeckCard
 {
     private const int RequiredExtraDeckCards = 3;
-    private const int CardsToDraw = 3;
+    private const int CardsToDraw = 6;
 
     public override string CustomPortraitPath => "pot_of_extravagance.png".BigCardImagePath();
     public override string PortraitPath => "pot_of_extravagance.png".CardImagePath();
@@ -34,16 +35,18 @@ public class PotOfExtravagance : MainDeckCard
         if (core is null)
             return;
 
+        var owner = Owner;
+        var isValid = MonsterFieldService.CaptureMaterialUseValidity(owner);
         var consumed = await core.ConsumeRandomExtraDeckCards(ctx, RequiredExtraDeckCards);
-        if (consumed == RequiredExtraDeckCards)
-            await CardPileCmd.Draw(ctx, CardsToDraw, Owner, false);
+        if (isValid() && consumed == RequiredExtraDeckCards)
+            await CardPileCmd.Draw(ctx, CardsToDraw, owner, false);
     }
 
     private ThermalVortexCore TryGetCore()
     {
         try
         {
-            return Owner?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(Owner);
         }
         catch
         {

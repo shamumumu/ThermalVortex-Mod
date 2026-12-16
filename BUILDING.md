@@ -17,4 +17,4 @@ $dotnet = (Get-Command dotnet).Source
 
 融合卡框、立绘边框、标题条、类型牌匾和稀有度 Shader 在运行时读取玩家游戏资源；源码和模组包不含这九项原版副本。独立融合预览须先加载合法安装的游戏 PCK。
 
-游玩请下载 Release 的 `Yugi-Mod-v0.1.2.zip`，不要把 GitHub 自动生成的源码压缩包当作可安装模组。
+游玩请下载 Release 的 `Yugi-Mod-v0.1.3.zip`，不要把 GitHub 自动生成的源码压缩包当作可安装模组。

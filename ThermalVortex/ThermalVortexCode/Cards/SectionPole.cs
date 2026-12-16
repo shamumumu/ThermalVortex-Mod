@@ -2,6 +2,7 @@ using BaseLib.Utils;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using ThermalVortex.ThermalVortexCode.Extensions;
+using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
@@ -23,7 +24,10 @@ public class SectionPole : ThunderPoleCard
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
+        var before = Owner.Creature.Block;
         await CommonActions.CardBlock(this, play);
+        if (Owner.Creature.Block > before)
+            DuelCombatRayVfx.Block(Owner.Creature, absorbed: false);
         await ResolveSummon(ctx, play);
     }
 }

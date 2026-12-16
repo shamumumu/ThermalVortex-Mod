@@ -48,7 +48,6 @@ internal static class MonsterFieldDamageGuard
     private static readonly AsyncLocal<MonsterModel> CurrentAttack = new();
     private static readonly AsyncLocal<NativeDamageGuardContext> CurrentNativeGuard = new();
     private static readonly AsyncLocal<int> NativeDamageCallDepth = new();
-    private static readonly AsyncLocal<AttackRevivalContext> CurrentAttackRevival = new();
     private static readonly AsyncLocal<int> AttackBlockLossDepth = new();
     private static readonly AsyncLocal<int> SuppressionDepth = new();
 
@@ -62,9 +61,6 @@ internal static class MonsterFieldDamageGuard
         CurrentAttack.Value = null;
         CurrentNativeGuard.Value = null;
         NativeDamageCallDepth.Value = 0;
-        CurrentAttackRevival.Value?.Dispose();
-        PhoenixRevivalSnapshot.ResetAll();
-        CurrentAttackRevival.Value = null;
         AttackBlockLossDepth.Value = 0;
         SuppressionDepth.Value = 0;
     }
@@ -84,19 +80,15 @@ internal static class MonsterFieldDamageGuard
             return null;
 
         var previousAttack = CurrentAttack.Value;
-        var previousAttackRevival = CurrentAttackRevival.Value;
         CurrentAttack.Value = monster;
-        CurrentAttackRevival.Value = new AttackRevivalContext();
-        return new RestoreAttackContext(previousAttack, previousAttackRevival);
+        return new RestoreAttackContext(previousAttack);
     }
 
     internal static IDisposable PushDiagnosticAttack(MonsterModel monster, bool useIntentDamage = false)
     {
         var previousAttack = CurrentAttack.Value;
-        var previousAttackRevival = CurrentAttackRevival.Value;
         CurrentAttack.Value = monster;
-        CurrentAttackRevival.Value = new AttackRevivalContext();
-        return new RestoreAttackContext(previousAttack, previousAttackRevival);
+        return new RestoreAttackContext(previousAttack);
     }
 
     internal static bool CanGuardAttack(Creature source) =>
@@ -106,7 +98,7 @@ internal static class MonsterFieldDamageGuard
 
     internal static bool HasFieldGuard(Creature target) =>
         target?.IsPlayer == true
-        && (MonsterFieldService.Count(target.Player) > 0 || GetAttackRevival(target.Player) is not null);
+        && SharedMonsterField.GetMonsters(target.Player).Count > 0;
 
     internal static void PresentPlayerHpImpact(DamageResult result, ValueProp props, Creature source)
     {
@@ -126,7 +118,7 @@ internal static class MonsterFieldDamageGuard
 
     private static bool ShouldPresentPlayerImpact(Creature target, ValueProp props, Creature source)
     {
-        // GuardNativeDamageAsync suppresses recursive routing, but its final
+        // ResolveNativeAttackAsync suppresses recursive routing, but its final
         // native HP-loss result still needs the same presentation as any hit.
         if (target?.IsPlayer != true
             || (props & ValueProp.SkipHurtAnim) == ValueProp.SkipHurtAnim)
@@ -140,74 +132,26 @@ internal static class MonsterFieldDamageGuard
         return CurrentAttack.Value?.Creature?.IsEnemy == true;
     }
 
-    internal static void RecordDestroyedPhoenix(
-        Player player, PhoenixRevivalSnapshot phoenix, int fullAttackDamage, object segmentToken)
-    {
-        if (phoenix is null)
-            return;
-        if (CurrentAttackRevival.Value?.Record(player, phoenix, fullAttackDamage, segmentToken) == true)
-        {
-            MainFile.Logger.Info(
-                $"RaRevival phoenix recorded damage={fullAttackDamage} pile={phoenix.Card.Pile?.Type.ToString() ?? "null"} playerHp={player?.Creature?.CurrentHp ?? 0}");
-        }
-        else
-            phoenix.Dispose();
-    }
-
-    internal static AttackRevivalEntry GetAttackRevival(Player player) =>
-        CurrentAttackRevival.Value?.Find(player);
-
-    internal static void RecordIncomingPlayerAttackDamage(Creature target, Creature dealer, decimal damage)
-    {
-        if (target?.IsPlayer != true
-            || CurrentAttack.Value?.Creature is not { IsEnemy: true } attacker
-            || dealer is not null && !ReferenceEquals(dealer, attacker)
-            || (CurrentNativeGuard.Value is not null
-                ? NativeDamageCallDepth.Value != 1
-                : SuppressionDepth.Value > 0))
-        {
-            return;
-        }
-
-        var amount = Math.Max(0, (int)Math.Ceiling(damage));
-        if (amount <= 0)
-            return;
-
-        try
-        {
-            target.Player?.GetRelic<ThermalVortexCore>()?.RecordDamageReceivedThisCombat(
-                CurrentAttack.Value?.Creature,
-                amount);
-        }
-        catch
-        {
-            // Damage can be resolved while combat ownership is being torn down.
-        }
-    }
-
-    internal static async Task<IEnumerable<DamageResult>> GuardNativeDamageAsync(
+    internal static async Task<IEnumerable<DamageResult>> ResolveNativeAttackAsync(
         PlayerChoiceContext ctx,
         IReadOnlyList<DamageTargetData> targets,
         Func<Task<IEnumerable<DamageResult>>> applyNativeDamage)
     {
+        var combat = targets.Select(data => data.target?.CombatState).FirstOrDefault(state => state is not null);
+        await using var boardChange = MonsterSummonEffects.BeginBoardChange(combat, ctx);
         var previousGuard = CurrentNativeGuard.Value;
         var previousDepth = NativeDamageCallDepth.Value;
-        var token = new object();
         var context = new NativeDamageGuardContext();
-        var attackRevival = CurrentAttackRevival.Value;
         foreach (var data in targets)
         {
             var target = data.target;
             if (!HasFieldGuard(target))
                 continue;
 
-            context.States[target] = new NativeDamageGuardState(ctx, target, CurrentAttack.Value, token);
-            attackRevival?.BeginSegment(target.Player, token);
+            context.States[target] = new NativeDamageGuardState(ctx, target, CurrentAttack.Value);
         }
         CurrentNativeGuard.Value = context;
         NativeDamageCallDepth.Value = 0;
-        using var revival = RaRevivalService.EnterAttackResolution(
-            new AttackRevivalEntry(player => attackRevival?.Find(player, token)));
         using var _ = Suppress();
         try
         {
@@ -216,28 +160,33 @@ internal static class MonsterFieldDamageGuard
         }
         finally
         {
-            foreach (var player in context.States.Keys.Select(target => target.Player).Distinct())
-                attackRevival?.EndSegment(player, token);
             CurrentNativeGuard.Value = previousGuard;
             NativeDamageCallDepth.Value = previousDepth;
         }
     }
 
-    private static async Task<MonsterFieldAttackDamageResult> GuardDamage(
+    internal static void CaptureNativeAttackSegment(Creature target)
+    {
+        if (NativeDamageCallDepth.Value != 1 || CurrentNativeGuard.Value is not { } attack
+            || target is not { IsAlive: true, IsEnemy: false, CombatState: not null }
+            || (!target.IsPlayer && !target.IsPet)
+            || CombatManager.Instance?.IsOverOrEnding == true)
+        {
+            return;
+        }
+
+        // A native damage call represents one hit, including all targets of
+        // an area attack. Use that scope for the general trigger so it counts once.
+        EnemyActionDrawResolution.CaptureAttackSegment(target.IsPlayer ? target.Player : null, attack);
+    }
+
+    private static async Task<int> GuardDamage(
         PlayerChoiceContext ctx,
         Creature target,
         decimal damage,
-        decimal fullAttackDamage,
         ValueProp props,
-        MonsterModel source,
-        object attackSegmentToken)
+        MonsterModel source)
     {
-        // Capture draw obligations before this hit can destroy the source
-        // monster and remove its power. Later hits re-check the live sources,
-        // so only attack segments that occurred while the ability was active
-        // are retained.
-        EnemyActionDrawResolution.CaptureAttackSegment(target?.Player, attackSegmentToken);
-
         var remainingDamage = ToDamageInt(damage);
         if (remainingDamage <= 0)
             return default;
@@ -249,30 +198,23 @@ internal static class MonsterFieldDamageGuard
         if (canBlock)
             remainingDamage = await AbsorbBlock(ctx, target, source.Creature, remainingDamage, "before_monsters");
 
-        var result = await MonsterFieldHealthService.AbsorbAttackDamageDetailed(
+        var afterMonsters = await MonsterFieldHealthService.AbsorbAttackDamage(
             ctx,
             target.Player,
             remainingDamage,
             source);
-        // Keep the complete hit, before block and field absorption, with this
-        // segment's Phoenix. Residual player damage is not the revival amount.
-        RecordDestroyedPhoenix(target.Player, result.DestroyedPhoenix, ToDamageInt(fullAttackDamage), attackSegmentToken);
-
         // Exhaust hooks resolve while battle-destroyed monsters leave the field.
         // Re-read block here so Circuit Talisman Beast's consume trigger can
         // protect against the same hit that destroyed it.
-        if (!canBlock || result.RemainingDamage <= 0)
-            return result;
+        if (!canBlock || afterMonsters <= 0)
+            return afterMonsters;
 
-        var remainingAfterTriggeredBlock = await AbsorbBlock(
+        return await AbsorbBlock(
             ctx,
             target,
             source.Creature,
-            result.RemainingDamage,
+            afterMonsters,
             "after_monster_triggers");
-        return new MonsterFieldAttackDamageResult(
-            remainingAfterTriggeredBlock,
-            result.DestroyedPhoenix);
     }
 
     private static async Task<int> AbsorbBlock(
@@ -352,7 +294,6 @@ internal static class MonsterFieldDamageGuard
     internal static async Task PrepareNativeGuard(
         NativeDamageGuardState state,
         decimal preBlockDamage,
-        decimal fullAttackDamage,
         ValueProp props)
     {
         state.PreBlockDamage = preBlockDamage;
@@ -360,10 +301,8 @@ internal static class MonsterFieldDamageGuard
         state.Preparing = true;
         try
         {
-            var result = await GuardDamage(
-                state.Context, state.Target, preBlockDamage, fullAttackDamage, props, state.Source,
-                state.AttackSegmentToken);
-            state.Absorbed = ToDamageInt(preBlockDamage) - result.RemainingDamage;
+            var result = await GuardDamage(state.Context, state.Target, preBlockDamage, props, state.Source);
+            state.Absorbed = ToDamageInt(preBlockDamage) - result;
             state.Prepared = true;
         }
         finally
@@ -401,13 +340,11 @@ internal static class MonsterFieldDamageGuard
     internal sealed class NativeDamageGuardState(
         PlayerChoiceContext context,
         Creature target,
-        MonsterModel source,
-        object attackSegmentToken)
+        MonsterModel source)
     {
         internal PlayerChoiceContext Context { get; } = context;
         internal Creature Target { get; } = target;
         internal MonsterModel Source { get; } = source;
-        internal object AttackSegmentToken { get; } = attackSegmentToken;
         internal bool BeforeDamageRan { get; set; }
         internal bool Preparing { get; set; }
         internal bool Prepared { get; set; }
@@ -421,152 +358,7 @@ internal static class MonsterFieldDamageGuard
         internal DamageResult PlannedBlockResult { get; set; }
     }
 
-    private sealed class AttackRevivalContext : IDisposable
-    {
-        private readonly Dictionary<Player, AttackRevivalEntry> _destroyedPhoenixByPlayer = [];
-        private readonly object _sync = new();
-
-        internal AttackRevivalEntry BeginSegment(Player player, object token)
-        {
-            if (player is null)
-                return null;
-
-            lock (_sync)
-            {
-                if (_destroyedPhoenixByPlayer.TryGetValue(player, out var previous))
-                {
-                    if (ReferenceEquals(previous.SegmentToken, token))
-                        return previous;
-                    previous.Dispose();
-                }
-                var entry = new AttackRevivalEntry(player, token);
-                _destroyedPhoenixByPlayer[player] = entry;
-                return entry;
-            }
-        }
-
-        internal bool Record(Player player, PhoenixRevivalSnapshot phoenix, int fullAttackDamage, object token)
-        {
-            if (player is null || phoenix is null || fullAttackDamage <= 0)
-                return false;
-
-            lock (_sync)
-            {
-                return _destroyedPhoenixByPlayer.TryGetValue(player, out var entry)
-                    && ReferenceEquals(entry.SegmentToken, token)
-                    && entry.TryRecordPhoenix(phoenix, fullAttackDamage);
-            }
-        }
-
-        internal AttackRevivalEntry Find(Player player, object token = null)
-        {
-            if (player is null)
-                return null;
-
-            lock (_sync)
-            {
-                return _destroyedPhoenixByPlayer.TryGetValue(player, out var entry)
-                    && (token is null || ReferenceEquals(entry.SegmentToken, token))
-                    && entry.CanConsume(player)
-                    ? entry
-                    : null;
-            }
-        }
-
-        internal void EndSegment(Player player, object token)
-        {
-            if (player is null)
-                return;
-            lock (_sync)
-            {
-                if (_destroyedPhoenixByPlayer.TryGetValue(player, out var entry)
-                    && ReferenceEquals(entry.SegmentToken, token))
-                {
-                    _destroyedPhoenixByPlayer.Remove(player);
-                    entry.Dispose();
-                }
-            }
-        }
-
-        public void Dispose()
-        {
-            lock (_sync)
-            {
-                foreach (var entry in _destroyedPhoenixByPlayer.Values)
-                    entry.Dispose();
-                _destroyedPhoenixByPlayer.Clear();
-            }
-        }
-    }
-
-    internal sealed class AttackRevivalEntry : IDisposable
-    {
-        private int _consumed;
-        private PhoenixRevivalSnapshot _phoenix;
-        private readonly Func<Player, AttackRevivalEntry> _resolvePlayer;
-
-        internal Player Player { get; }
-        internal object SegmentToken { get; }
-        internal int FullAttackDamage { get; private set; }
-
-        internal AttackRevivalEntry(Player player, object segmentToken)
-        {
-            Player = player;
-            SegmentToken = segmentToken;
-        }
-
-        internal AttackRevivalEntry(Func<Player, AttackRevivalEntry> resolvePlayer) =>
-            _resolvePlayer = resolvePlayer;
-
-        internal bool TryRecordPhoenix(PhoenixRevivalSnapshot phoenix, int fullAttackDamage)
-        {
-            if (_phoenix is not null || phoenix?.CanRevive != true || fullAttackDamage <= 0
-                || !ReferenceEquals(phoenix.Player, Player) || Volatile.Read(ref _consumed) != 0)
-                return false;
-            _phoenix = phoenix;
-            FullAttackDamage = fullAttackDamage;
-            return true;
-        }
-
-        internal bool CanConsume(Player player) =>
-            _resolvePlayer is not null
-                ? _resolvePlayer(player)?.CanConsume(player) == true
-                : player is not null
-            && ReferenceEquals(Player, player)
-            && _phoenix?.CanRevive == true
-            && FullAttackDamage > 0
-            && Volatile.Read(ref _consumed) == 0;
-
-        internal bool TryConsume(Player player, out PhoenixRevivalSnapshot phoenix, out int fullAttackDamage)
-        {
-            phoenix = null;
-            fullAttackDamage = 0;
-            if (_resolvePlayer is not null)
-                return _resolvePlayer(player)?.TryConsume(player, out phoenix, out fullAttackDamage) == true;
-
-            if (!CanConsume(player)
-                || Interlocked.CompareExchange(ref _consumed, 1, 0) != 0)
-            {
-                return false;
-            }
-
-            phoenix = Interlocked.Exchange(ref _phoenix, null);
-            if (phoenix is null)
-                return false;
-            fullAttackDamage = FullAttackDamage;
-            return true;
-        }
-
-        public void Dispose()
-        {
-            Interlocked.Exchange(ref _consumed, 1);
-            Interlocked.Exchange(ref _phoenix, null)?.Dispose();
-        }
-    }
-
-    private sealed class RestoreAttackContext(
-        MonsterModel previousAttack,
-        AttackRevivalContext previousAttackRevival) : IDisposable
+    private sealed class RestoreAttackContext(MonsterModel previousAttack) : IDisposable
     {
         private bool _disposed;
 
@@ -577,7 +369,6 @@ internal static class MonsterFieldDamageGuard
 
             _disposed = true;
             CurrentAttack.Value = previousAttack;
-            CurrentAttackRevival.Value = previousAttackRevival;
         }
     }
 }

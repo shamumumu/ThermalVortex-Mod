@@ -16,7 +16,7 @@ public class PotOfAvarice : MainDeckCard
 
     public PotOfAvarice() : base(3, CardType.Skill, CardRarity.Rare, TargetType.Self)
     {
-        WithCards(1, 0);
+        WithCards(2, 1);
         WithUpgradeVar("ReturnCards", 2, 3);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
     }
@@ -56,7 +56,7 @@ public class PotOfAvarice : MainDeckCard
         }
 
         if (isCombatValid())
-            await CardPileCmd.Draw(ctx, 1, Owner, false);
+            await CardPileCmd.Draw(ctx, DynamicVars.Cards.BaseValue, Owner, false);
     }
 
     private int RequiredReturnCards => UpgradeVarValue("ReturnCards");

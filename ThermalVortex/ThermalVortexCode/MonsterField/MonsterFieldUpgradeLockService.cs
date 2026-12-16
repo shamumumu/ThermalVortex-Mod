@@ -15,16 +15,8 @@ internal static class MonsterFieldUpgradeLockService
 {
     private static readonly Dictionary<CardModel, UpgradeLockState> States =
         new(new ReferenceComparer<CardModel>());
-    private static readonly HashSet<CardPile> AttachedPiles =
-        new(new ReferenceComparer<CardPile>());
     private static readonly HashSet<CardModel> ReconcilingCards =
         new(new ReferenceComparer<CardModel>());
-
-    internal static void ResetAll()
-    {
-        ResetCombat();
-        AttachedPiles.Clear();
-    }
 
     internal static void ResetCombat()
     {
@@ -34,9 +26,6 @@ internal static class MonsterFieldUpgradeLockService
 
     internal static void Attach(CardPile pile)
     {
-        if (pile is null || !AttachedPiles.Add(pile))
-            return;
-
         pile.CardAdded += MarkEnteredField;
         pile.CardRemoved += CompleteFieldRemoval;
 

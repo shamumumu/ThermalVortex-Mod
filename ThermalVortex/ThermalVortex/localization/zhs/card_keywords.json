@@ -41,12 +41,14 @@
     "THERMALVORTEX-MILLENNIUM_POWER.description": "名称中含“千年”的能力。",
     "THERMALVORTEX-MILLENNIUM_COUNT.title": "千年计数",
     "THERMALVORTEX-MILLENNIUM_COUNT.description": "手牌中的千年卡数＋场上的千年怪兽数＋你拥有的千年能力种数。{HasCurrentMillenniumCount:\n目前千年计数：{CurrentMillenniumCount}。|}",
-    "THERMALVORTEX-MILLENNIUM_CROSS_RULE.title": "千年十字",
-    "THERMALVORTEX-MILLENNIUM_CROSS_RULE.description": "怪兽位已满时无法使用千年十字，也不能召唤艾克佐迪亚。",
     "THERMALVORTEX-MILLENNIUM_UNIQUE_HAND.title": "唯一手牌持有",
     "THERMALVORTEX-MILLENNIUM_UNIQUE_HAND.description": "在手牌中生效，同名部件不叠加。",
     "THERMALVORTEX-MILLENNIUM_CONTROL.title": "千年控牌",
     "THERMALVORTEX-MILLENNIUM_CONTROL.description": "查看抽牌堆顶指定数量的牌，可将其中任意张放入弃牌堆。抽牌堆不足时，将弃牌堆洗混后补至底部。",
     "THERMALVORTEX-MILLENNIUM_FUSION.title": "千年融合",
-    "THERMALVORTEX-MILLENNIUM_FUSION.description": "使用手牌和场上的合法怪兽素材，融合召唤1只融合怪兽，可以跳过。"
+    "THERMALVORTEX-MILLENNIUM_FUSION.description": "使用手牌和场上的合法怪兽素材，融合召唤1只融合怪兽，可以跳过。",
+    "THERMALVORTEX-MILLENNIUM_REWARD_MONSTER.title": "常规千年怪兽",
+    "THERMALVORTEX-MILLENNIUM_REWARD_MONSTER.description": "武藤游戏主牌奖励目录中的千年怪兽，排除被封印千年部件、衍生物和额外怪兽。",
+    "THERMALVORTEX-SMILE_GIFT.title": "礼物",
+    "THERMALVORTEX-SMILE_GIFT.description": "获得 1[img]res://images/packed/sprite_fonts/colorless_energy_icon.png[/img]、抽 1 张牌，或者…"
 }

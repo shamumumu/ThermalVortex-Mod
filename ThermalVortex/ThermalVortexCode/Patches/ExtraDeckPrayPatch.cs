@@ -26,6 +26,45 @@ internal static class ExtraDeckPrayPatch
     }
 }
 
+[HarmonyPatch(typeof(CloneRestSiteOption))]
+internal static class ExtraDeckRestSiteClonePatch
+{
+    private static readonly System.Reflection.MethodInfo OwnerGetter =
+        AccessTools.PropertyGetter(typeof(RestSiteOption), "Owner");
+
+    private static ThermalVortexCore CoreFor(CloneRestSiteOption option) =>
+        (OwnerGetter?.Invoke(option, null) as Player)?.GetRelic<ThermalVortexCore>();
+
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(CloneRestSiteOption.IsEnabled), MethodType.Getter)]
+    private static void IncludeExtraDeck(CloneRestSiteOption __instance, ref bool __result)
+    {
+        if (!__result && CoreFor(__instance)?.HasRestSiteCloneTargets == true)
+            __result = true;
+    }
+
+    [HarmonyPrefix]
+    [HarmonyPatch(nameof(CloneRestSiteOption.OnSelect))]
+    private static void CaptureTargets(CloneRestSiteOption __instance, out Action __state) =>
+        __state = CoreFor(__instance)?.CaptureRestSiteClones();
+
+    [HarmonyPostfix]
+    [HarmonyPatch(nameof(CloneRestSiteOption.OnSelect))]
+    private static void FinishCloning(Action __state, bool __runOriginal, ref Task<bool> __result)
+    {
+        if (__runOriginal && __state is not null && __result is not null)
+            __result = Complete(__result, __state);
+    }
+
+    private static async Task<bool> Complete(Task<bool> native, Action addCopies)
+    {
+        var success = await native;
+        if (success)
+            addCopies();
+        return success;
+    }
+}
+
 [HarmonyPatch(typeof(NRestSiteButton), "Reload")]
 internal static class ExtraDeckPrayIconPatch
 {

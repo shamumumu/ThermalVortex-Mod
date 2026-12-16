@@ -1,4 +1,4 @@
-using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Localization;
@@ -12,7 +12,7 @@ using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
-public class SummonRulesPower : ThermalVortexPower, IMonsterFieldEnterListener
+public class SummonRulesPower : ThermalVortexPower
 {
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Single;
@@ -40,104 +40,13 @@ public class SummonRulesPower : ThermalVortexPower, IMonsterFieldEnterListener
 
     public bool CanSummon(CardModel card) => MonsterFieldService.CanPlaceOnField(card);
 
-    public override bool TryModifyEnergyCostInCombatLate(CardModel card, decimal cost, out decimal modifiedCost)
-    {
-        modifiedCost = cost;
-        if (card is not CyberDragon dragon
-            || card.Owner?.Creature != Owner
-            || !dragon.HasIntrinsicFreeCost)
-            return false;
+    internal static Task ResolveFieldUpkeep(PlayerChoiceContext ctx, Player player) =>
+        MonsterFieldOngoingEffects.ResolveUpkeep(ctx, player);
 
-        modifiedCost = 0;
-        return cost != 0;
-    }
+    public override Task BeforeCardPlayed(CardPlay cardPlay) =>
+        YugiCardActionVfx.BeforeCardPlayed(Owner, cardPlay);
 
-    public override async Task AfterPlayerTurnStart(PlayerChoiceContext ctx, Player player)
-    {
-        RefreshCyberDragonCosts(player);
-        if (player?.Creature != Owner)
-            return;
-
-        foreach (var monster in MonsterFieldService.GetMonsters(player).ToList())
-        {
-            if (!MonsterFieldService.IsOnField(monster))
-                continue;
-            await CyberDevourState.TriggerUpkeepEffects(ctx, monster, this);
-            if (MonsterFieldService.IsOnField(monster) && monster is ChaosPhantom phantom)
-                await phantom.TriggerCopiedUpkeep(ctx);
-        }
-    }
-
-    public override Task AfterCardDrawn(PlayerChoiceContext ctx, CardModel card, bool fromHandDraw)
-    {
-        RefreshCyberDragonCosts(card?.Owner);
-        return Task.CompletedTask;
-    }
-
-    public override async Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
-    {
-        MonsterFieldUpgradeLockService.CompleteAwaitingPileChange(card, oldPileType);
-        RefreshCyberDragonCosts(card?.Owner);
-        var destinationPileType = card?.Pile?.Type;
-        if (destinationPileType is not null)
-            ExodiaTorso.QueueVictoryCheck(card, destinationPileType.Value);
-
-        if (destinationPileType != MonsterFieldPile.FieldPileType
-            || card?.Owner?.Creature != Owner
-            || !MonsterFieldService.IsOnField(card))
-        {
-            return;
-        }
-
-        var enterEvent = new MonsterFieldEnterEvent(
-            card,
-            MonsterFieldHealthService.PeekHealth(card));
-        await MillenniumResolution.ResolveFieldEntry(enterEvent, source, oldPileType);
-    }
-
-    public override Task AfterCardEnteredCombat(CardModel card)
-    {
-        RefreshCyberDragonCosts(card?.Owner);
-        QueueAutoPlayTorsoForCurrentPile(card);
-        return Task.CompletedTask;
-    }
-
-    public override Task AfterCardGeneratedForCombat(CardModel card, Player creator)
-    {
-        if (card?.Owner?.Creature == Owner)
-        {
-            RefreshCyberDragonCosts(card.Owner);
-            QueueAutoPlayTorsoForCurrentPile(card);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    public override Task BeforeCardPlayed(CardPlay cardPlay)
-    {
-        if (cardPlay?.ResultPile == MonsterFieldPile.FieldPileType)
-            MonsterFieldUpgradeLockService.BeginAwaitingFieldEntry(cardPlay.Card);
-
-        if (cardPlay?.Card is CyberDragon cyberDragon)
-            cyberDragon.RefreshSpecialSummonCost();
-
-        return YugiCardActionVfx.BeforeCardPlayed(Owner, cardPlay);
-    }
-
-    public override Task AfterCardPlayed(PlayerChoiceContext ctx, CardPlay cardPlay)
-    {
-        RefreshCyberDragonCosts(cardPlay?.Card?.Owner);
-        return Task.CompletedTask;
-    }
-
-    public void AfterMonsterEnteredField(MonsterFieldEnterEvent enterEvent)
-    {
-        ExodiaTorso.QueueVictoryCheck(
-            enterEvent.Card,
-            MonsterFieldPile.FieldPileType);
-    }
-
-    public override bool ShouldPlay(CardModel card, AutoPlayType autoPlayType)
+    internal static bool CanPlayMonster(CardModel card, AutoPlayType autoPlayType)
     {
         if (card is MillenniumCross cross)
             return cross.CanSummonExodia();
@@ -145,33 +54,21 @@ public class SummonRulesPower : ThermalVortexPower, IMonsterFieldEnterListener
         if (!MonsterFieldService.IsFieldMonster(card))
             return true;
 
-        // Auto-play bypasses CardModel.CanPlay, so preserve the same Extra Deck
-        // authorization gate that protects manual play.
         if (card is XyzMonsterCard { IsExtraDeckSummonPlayAuthorized: false })
             return false;
 
         if (card is CyberNextDragon cyberNextDragon)
-            return cyberNextDragon.CanPlaceOnFieldAfterUsingNonCyberMaterials();
+            return cyberNextDragon.CanSummonUsingHandMaterials();
 
         if (card is ChaosPhantom phantom && !phantom.CanCopyFromDiscard())
             return false;
 
+        if (card is LavaGolem lavaGolem)
+            return lavaGolem.CanSummonFromPlay;
+
         return card is MonsterCard && autoPlayType == AutoPlayType.None
             ? MonsterFieldService.CanNormalSummonOnField(card)
             : MonsterFieldService.CanPlaceOnField(card);
-    }
-
-    private void RefreshCyberDragonCosts(Player player)
-    {
-        if (player?.Creature == Owner)
-            CyberDragon.RefreshSpecialSummonCosts(player);
-    }
-
-    private static void QueueAutoPlayTorsoForCurrentPile(CardModel card)
-    {
-        var pileType = card?.Pile?.Type;
-        if (pileType is not null)
-            ExodiaTorso.QueueVictoryCheck(card, pileType.Value);
     }
 
     private sealed class MonsterFieldCapacityVar() :

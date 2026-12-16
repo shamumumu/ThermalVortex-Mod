@@ -20,7 +20,6 @@ public class DarkCyberWorld : MainDeckCard
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-CYBER_MONSTER"),
             KeywordExplanation("THERMALVORTEX-DEVOUR"),
-            KeywordExplanation("THERMALVORTEX-SANITY", card => card.CurrentUpgradeLevel > 0),
             CardPreviewExplanation<CyberLarva>(),
             NativeKeywordExplanation(CardKeyword.Exhaust, card => !card.IsUpgraded));
     }

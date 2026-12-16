@@ -75,9 +75,11 @@ internal static class InfiniteImpermanenceMonsterMovePatch
             return false;
         }
 
-        // Hatching changes form before issuing any creature commands. Keep the
-        // opening move pending so the egg can try to hatch on a later turn.
-        if (__instance is ToughEgg { IsHatched: false, NextMove.Id: "HATCH_MOVE" }
+        // These moves change form or disable interaction before their first
+        // cancellable command. Stop them before any of those changes take effect.
+        if ((IsPendingHatch(__instance)
+                || __instance is ThievingHopper { NextMove.Id: "ESCAPE_MOVE" }
+                || __instance is FatGremlin { NextMove.Id: "FLEE_MOVE" })
             && __instance.Creature?.GetPower<AshBlossomPower>()?.TryTriggerNegation() == true)
         {
             __result = Task.CompletedTask;
@@ -123,12 +125,20 @@ internal static class InfiniteImpermanenceMonsterMovePatch
         return __exception;
     }
 
+    private static bool IsPendingHatch(MonsterModel monster) =>
+        monster is ToughEgg { IsHatched: false, NextMove.Id: "HATCH_MOVE" };
+
+    internal static void AdvanceSkippedMove(MonsterModel monster)
+    {
+        // Advancing an unhatched egg would permanently skip its form change.
+        if (monster?.NextMove is { } move && !IsPendingHatch(monster))
+            monster.MoveStateMachine?.OnMovePerformed(move);
+    }
+
     private static async Task NegateMoveAsync(MonsterModel monster, Action triggerNegation, PowerModel powerToRemove = null)
     {
         triggerNegation();
-
-        if (monster.NextMove is not null)
-            monster.MoveStateMachine?.OnMovePerformed(monster.NextMove);
+        AdvanceSkippedMove(monster);
 
         if (powerToRemove is not null)
             await PowerCmd.Remove(powerToRemove);
@@ -136,8 +146,7 @@ internal static class InfiniteImpermanenceMonsterMovePatch
 
     private static async Task ReplaceMoveAsync(MonsterModel monster, Func<Task> replacement)
     {
-        if (monster.NextMove is not null)
-            monster.MoveStateMachine?.OnMovePerformed(monster.NextMove);
+        AdvanceSkippedMove(monster);
 
         if (replacement is not null)
             await replacement();
@@ -147,6 +156,7 @@ internal static class InfiniteImpermanenceMonsterMovePatch
     {
         var damage = GetIntentAttackDamage(monster);
         await NegateMoveAsync(monster, power.TriggerNegation);
+        MirrorForceVfx.Reflect(power, monster.Creature, damage > 0);
 
         if (damage <= 0 || monster.Creature is null || power.Owner is null)
             return;
@@ -347,15 +357,16 @@ internal static class AshBlossomActionNegation
         ? scope.Source
         : null;
 
-    internal static bool IsCurrentPowerCleanup(PowerModel power) =>
+    internal static bool IsCurrentPowerCleanup(PowerModel power, AbstractModel observer = null) =>
         power is not null
-        && CurrentScope.Value is { Completed: false } scope
+        && GetObservedScope(observer) is { Completed: false } scope
         && ReferenceEquals(scope.Model, power);
 
-    internal static bool IsCurrentLinkedPowerCleanup(PowerModel power, Creature target, decimal amount)
+    internal static bool IsCurrentLinkedPowerCleanup(
+        PowerModel power, Creature target, decimal amount, AbstractModel observer = null)
     {
         if (power is null || target is null
-            || CurrentScope.Value is not { Completed: false, NativeTemporaryCleanup: { } temporary }
+            || GetObservedScope(observer) is not { Completed: false, NativeTemporaryCleanup: { } temporary }
             || temporary is not ITemporaryPower linked
             || !ReferenceEquals(target, temporary.Owner)
             || target.Powers.Any(candidate => ReferenceEquals(candidate, temporary))
@@ -404,6 +415,11 @@ internal static class AshBlossomActionNegation
         if (source is not null)
             return ResolveSource(source);
 
+        return GetObservedScope(observer) is { Completed: false } scope ? scope.Source : null;
+    }
+
+    private static Scope GetObservedScope(AbstractModel observer)
+    {
         var scope = CurrentScope.Value;
         // An observer did not cause the event it is handling. Nested base
         // callbacks can wrap the same model more than once; skip only those
@@ -411,7 +427,7 @@ internal static class AshBlossomActionNegation
         while (observer is not null && scope is { Completed: false, IsCallback: true }
             && ReferenceEquals(scope.Model, observer))
             scope = scope.Previous;
-        return scope is { Completed: false } ? scope.Source : null;
+        return scope;
     }
 
     private static Creature ResolveCommandSource(Creature source) =>

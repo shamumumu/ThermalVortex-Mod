@@ -29,6 +29,7 @@ public abstract class XyzMonsterCard : ExtraDeckCard
     public abstract int MonsterMaxHp { get; }
     public virtual int MaximumMaterials => int.MaxValue;
     public int Materials { get; set; }
+    internal int? SummonedEffectMaterialCount { get; set; }
     public LocString ExtraDeckStatusLine { get; set; }
     public int ExtraDeckEntryIndex { get; set; } = -1;
     public int ExtraDeckUpgradeIndex { get; set; } = -1;

@@ -38,7 +38,7 @@ public class CyberloadFusion : MainDeckCard
     {
         try
         {
-            return Owner?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(Owner);
         }
         catch
         {

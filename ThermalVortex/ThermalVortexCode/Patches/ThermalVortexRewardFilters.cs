@@ -31,8 +31,16 @@ internal static class ThermalVortexRewardFilters
     internal static bool IsExtraDeckRewardCard(CardModel card) =>
         card is XyzMonsterCard || IsKnownExtraDeckDisplayCard(card);
 
-    private static bool ShouldExcludeExtraDeckForReward(CardModel card, CardCreationSource source) =>
-        source == CardCreationSource.Encounter && IsExtraDeckRewardCard(card);
+    internal static bool IsNativeFavoriteContactReward(CardModel card, Player player) =>
+        card is FavoriteContact
+        && player?.Character is ThermalVortexCharacter
+        && player.RunState.Players.Count > 1;
+
+    private static bool ShouldExcludeExtraDeckForReward(CardModel card, Player player, CardCreationSource source) =>
+        card is FavoriteContact
+            ? source is not (CardCreationSource.Encounter or CardCreationSource.Shop)
+                || !IsNativeFavoriteContactReward(card, player)
+            : source == CardCreationSource.Encounter && IsExtraDeckRewardCard(card);
 
     internal static bool IsAllowedDirectReward(
         CardModel card,
@@ -57,7 +65,7 @@ internal static class ThermalVortexRewardFilters
         if (IsAlwaysDirectRewardExcluded(card))
             return false;
 
-        if (ShouldExcludeExtraDeckForReward(card, options?.Source ?? CardCreationSource.Other))
+        if (ShouldExcludeExtraDeckForReward(card, player, options?.Source ?? CardCreationSource.Other))
             return false;
 
         return IsAllowedByConstructedPool(card, player);
@@ -172,7 +180,7 @@ internal static class ThermalVortexRewardFilters
         if (IsAlwaysDirectRewardExcluded(card))
             return false;
 
-        if (ShouldExcludeExtraDeckForReward(card, source))
+        if (ShouldExcludeExtraDeckForReward(card, player, source))
             return false;
 
         return IsAllowedByConstructedPool(card, player);
@@ -289,6 +297,17 @@ internal static class CardCreationOptionsThermalVortexRewardFilterPatch
         if (player?.Character is not ThermalVortexCharacter)
             return;
 
+        var favoriteContact = ModelDb.Card<FavoriteContact>();
+        if (__instance.Source == CardCreationSource.Encounter
+            && __instance.CardPools?.Any(pool => pool is ThermalVortexCardPool) == true
+            && (__instance.CardPoolFilter?.Invoke(favoriteContact) ?? true)
+            && ThermalVortexRewardFilters.IsAllowedDirectReward(favoriteContact, player, __instance)
+            && ThermalVortexRewardFilters.IsNativeFavoriteContactReward(favoriteContact, player)
+            && !__result.Any(card => card.Id == favoriteContact.Id))
+        {
+            __result = __result.Append(favoriteContact);
+        }
+
         __result = ThermalVortexRewardFilters.FilterOrExpandPossibleCards(__result, player, __instance);
     }
 }
@@ -347,43 +366,15 @@ internal static class NeowsTalismanRewardFilterScopePatch
     }
 
     [HarmonyFinalizer]
-    private static Exception Exit(
-        ref Task __result,
-        IDisposable __state,
-        Exception __exception)
-    {
-        if (__state is null)
-            return __exception;
-
-        if (__exception is not null || __result is null)
-        {
-            __state.Dispose();
-            return __exception;
-        }
-
-        __result = DisposeScopeWhenComplete(__result, __state);
-        return null;
-    }
-
-    private static async Task DisposeScopeWhenComplete(Task task, IDisposable scope)
-    {
-        try
-        {
-            await task;
-        }
-        finally
-        {
-            scope.Dispose();
-        }
-    }
+    // The native async method captures its own context before returning its Task.
+    private static void Exit(IDisposable __state) => __state?.Dispose();
 }
 
 internal static class ThermalVortexNeowRewardFilterScope
 {
-    private static readonly AsyncLocal<Player> CurrentPlayerState = new();
-    private static readonly AsyncLocal<int> DepthState = new();
+    private static readonly AsyncLocal<Scope> Current = new();
 
-    internal static Player CurrentPlayer => DepthState.Value > 0 ? CurrentPlayerState.Value : null;
+    internal static Player CurrentPlayer => Current.Value?.Player;
 
     internal static Player TryResolveConstructedPoolPlayer()
     {
@@ -411,24 +402,21 @@ internal static class ThermalVortexNeowRewardFilterScope
 
     internal static void ResetForRunTransition()
     {
-        CurrentPlayerState.Value = null;
-        DepthState.Value = 0;
+        Current.Value = null;
         RewardGrantPolicies.ResetScopesForRunTransition();
         RewardGrantDiagnostics.ResetScopesForRunTransition();
     }
 
     internal static IDisposable Enter(Player player)
     {
-        DepthState.Value++;
-        if (player is not null)
-            CurrentPlayerState.Value = player;
-
-        return new Scope();
+        var scope = new Scope(player, Current.Value);
+        Current.Value = scope;
+        return scope;
     }
 
     internal static bool IsNeowRewardStack()
     {
-        if (DepthState.Value > 0)
+        if (Current.Value is not null)
             return true;
 
         try
@@ -450,19 +438,14 @@ internal static class ThermalVortexNeowRewardFilterScope
             || typeName == "MegaCrit.Sts2.Core.Models.Relics.NeowsTalisman"
             || typeName.StartsWith("MegaCrit.Sts2.Core.Models.Relics.NeowsTalisman+", StringComparison.Ordinal));
 
-    private sealed class Scope : IDisposable
+    private sealed class Scope(Player player, Scope previous) : IDisposable
     {
-        private bool _disposed;
+        internal Player Player { get; } = player;
 
         public void Dispose()
         {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-            DepthState.Value = Math.Max(0, DepthState.Value - 1);
-            if (DepthState.Value == 0)
-                CurrentPlayerState.Value = null;
+            if (ReferenceEquals(Current.Value, this))
+                Current.Value = previous;
         }
     }
 }

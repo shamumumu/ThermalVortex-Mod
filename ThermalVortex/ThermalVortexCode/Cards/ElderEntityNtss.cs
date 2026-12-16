@@ -1,12 +1,8 @@
 using BaseLib.Utils;
-using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
-using MegaCrit.Sts2.Core.Localization;
-using MegaCrit.Sts2.Core.ValueProps;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
-using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
@@ -38,24 +34,10 @@ public class ElderEntityNtss : MonsterCard, ICyberCopyableEffectProvider, IMonst
         yield return new CyberMaterialDamageEffect(UpgradeVarValue("Damage"));
     }
 
-    public async Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
-    {
-        if (!ReferenceEquals(leaveEvent.Card, this) || !leaveEvent.WasUsedAsMaterial)
-            return;
-
-        var target = await EffectTargeting.ChooseEnemy(ctx, Owner);
-        if (target is null)
-            return;
-
-        var damage = UpgradeVarValue("Damage");
-        await ThermalVortexCombatVfx.EffectDamageAsync(
-            ctx,
-            target,
-            damage,
-            ValueProp.Unpowered,
-            Owner.Creature,
-            this);
-    }
+    public Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent) =>
+        ReferenceEquals(leaveEvent.Card, this) && leaveEvent.WasUsedAsMaterial
+            ? new CyberMaterialDamageEffect(UpgradeVarValue("Damage")).OnCyberLeavingField(ctx, this, leaveEvent)
+            : Task.CompletedTask;
 
     protected override void OnUpgrade() => ConstructedUpgrade();
 }

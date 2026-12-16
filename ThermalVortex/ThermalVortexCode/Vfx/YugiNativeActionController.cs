@@ -30,6 +30,9 @@ internal partial class YugiNativeActionController : Node
     private Sequence _hurt;
     private object _hurtCombat;
     private Sequence _cast;
+    private bool _singleHandCast;
+    internal bool HoldingCardFan => _externalLeases == 0 && _current != null
+        && (_current == _idle || (_current == _cast && _singleHandCast));
     private object _castCombat;
     private Sequence _current;
     private double _elapsed;
@@ -246,6 +249,20 @@ internal partial class YugiNativeActionController : Node
         && _sprite.IsInsideTree() && _creature?.CombatState is not null
         && !DeathLocked && !_victoryGuardActive && _creature.IsDead == false && CombatManager.Instance?.IsInProgress == true;
 
+    // The sprite switches between differently sized action sheets. Convert the
+    // resting boot anchor back into the current sprite's local coordinates.
+    internal bool TryGetSealAnchor(out Vector2 foot, out Vector2 unit, out bool casting)
+    {
+        foot = unit = Vector2.Zero;
+        casting = _cast != null || _externalLeases > 0;
+        if (!_captured || !CanAnimate() || _sprite.Scale.X == 0 || _sprite.Scale.Y == 0)
+            return false;
+        var ratio = _staticScale / _sprite.Scale;
+        foot = _staticFoot * ratio;
+        unit = ratio * (_staticHeight / 288f);
+        return true;
+    }
+
     private bool BeginHurt()
     {
         if (_disabled || !_captured || _hurt is null || !CanAnimate())
@@ -307,6 +324,7 @@ internal partial class YugiNativeActionController : Node
             StopHurt(resumeIdle: false);
             StopCast(false, resumeIdle: false);
             _cast = sequence;
+            _singleHandCast = action == "single";
             _castCombat = _creature.CombatState;
             _completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var completion = _completion.Task;

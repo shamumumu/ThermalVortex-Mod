@@ -23,7 +23,7 @@ public class SolemnStrikePower : ThermalVortexPower
     {
         newAmount = amount;
 
-        if (amount <= 0 || !ShouldCancelPower(power, target, source))
+        if (amount == 0 || !ShouldCancelPower(power, target, amount, source))
             return false;
 
         newAmount = 0;
@@ -39,15 +39,15 @@ public class SolemnStrikePower : ThermalVortexPower
         await CardPileCmd.RemoveFromCombat(card, true);
     }
 
-    private bool ShouldCancelPower(PowerModel power, Creature target, Creature source)
+    private bool ShouldCancelPower(PowerModel power, Creature target, decimal amount, Creature source)
     {
         if (!SolemnStrikeActionNegation.IsActiveFor(Owner)
             || !SolemnStrikeActionNegation.IsSelectedEnemySource(source, Owner))
             return false;
 
-        if (power.Type == PowerType.Debuff && target?.IsPlayer == true)
+        if (EnemyActionClassifier.IsPlayerDebuff(power, target, amount, source))
             return true;
 
-        return power.Type == PowerType.Buff && target?.IsEnemy == true;
+        return amount > 0 && power.Type == PowerType.Buff && target?.IsEnemy == true;
     }
 }

@@ -14,7 +14,8 @@ internal sealed class ExtraDeckReservation(
     long combatEntryId,
     ICombatState combat,
     CyberDevourCombatSnapshot devourSnapshot,
-    FusionMaterialVisualSnapshot materialVisuals = null)
+    FusionMaterialVisualSnapshot materialVisuals = null,
+    int? millenniumCount = null)
 {
     internal string SerializedEntry { get; } = serializedEntry;
     internal int Index { get; } = Math.Max(0, index);
@@ -24,7 +25,9 @@ internal sealed class ExtraDeckReservation(
     internal ICombatState Combat { get; } = combat;
     internal CyberDevourCombatSnapshot DevourSnapshot { get; } = devourSnapshot?.DeepClone();
     internal FusionMaterialVisualSnapshot MaterialVisuals { get; } = materialVisuals?.DeepClone();
+    internal int? MillenniumCount { get; } = millenniumCount;
 
     internal ExtraDeckReservation DeepClone() =>
-        new(SerializedEntry, Index, Materials, OwnedEntryIndex, CombatEntryId, Combat, DevourSnapshot, MaterialVisuals);
+        new(SerializedEntry, Index, Materials, OwnedEntryIndex, CombatEntryId, Combat, DevourSnapshot,
+            MaterialVisuals, MillenniumCount);
 }

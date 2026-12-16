@@ -113,7 +113,12 @@ public sealed class RewardPoolSharedDraftSession
         {
             if (state is null || state.PackageVersion != RewardPoolConstructionCatalog.PackageVersion)
                 return false;
-            var restored = new RewardPoolSharedDraftSession(Clone(state), RewardPoolConstructionCatalog.Packages,
+            var snapshot = Clone(state);
+            snapshot.CommonStock = snapshot.CommonStock.ToDictionary(
+                pair => RewardPoolCatalog.CurrentCardId(pair.Key), pair => pair.Value, StringComparer.Ordinal);
+            foreach (var player in snapshot.Players.Values)
+                player.MainSingleIds = player.MainSingleIds.ConvertAll(RewardPoolCatalog.CurrentCardId);
+            var restored = new RewardPoolSharedDraftSession(snapshot, RewardPoolConstructionCatalog.Packages,
                 GameMain(), GameExtra());
             if (!restored.ValidStructure())
                 return false;
@@ -161,6 +166,7 @@ public sealed class RewardPoolSharedDraftSession
         if (_state.Phase != RewardPoolSharedDraftPhase.Cards)
             return false;
         error = "sharedDraftErrorInvalidSelection";
+        mainIds = mainIds?.Select(RewardPoolCatalog.CurrentCardId).ToArray();
         if (!_state.Players.TryGetValue(actor, out var player) || !Unique(mainIds, MainTarget)
             || !Unique(extraIds, RewardPoolCatalog.SelectableExtraCardCount)
             || mainIds.Any(id => !_state.CommonStock.ContainsKey(id)) || extraIds.Any(id => !_extra.Contains(id)))
@@ -588,7 +594,8 @@ public sealed class RewardPoolSharedDraftSession
         JsonSerializer.Deserialize<RewardPoolSharedDraftState>(JsonSerializer.Serialize(state));
     private static Dictionary<string, CardRarity> GameMain() => RewardPoolCatalog.GetMainRewardCandidates(true)
         .ToDictionary(RewardPoolCatalog.GetId, card => card.Rarity, StringComparer.Ordinal);
-    private static IEnumerable<string> GameExtra() => RewardPoolCatalog.GetSelectableExtraCandidates().Select(RewardPoolCatalog.GetId);
+    internal static IEnumerable<string> GameExtra() =>
+        RewardPoolCatalog.GetExtraCandidates(multiplayer: true).Select(RewardPoolCatalog.GetId);
     private sealed record PackageTriple(ulong Mask, HashSet<string> Cards, int Origins);
     private sealed class StockFlowEdge(int target, int reverse, int capacity)
     {

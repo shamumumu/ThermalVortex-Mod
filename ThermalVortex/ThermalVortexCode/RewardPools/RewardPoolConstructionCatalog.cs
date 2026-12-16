@@ -43,7 +43,7 @@ public static class RewardPoolConstructionCatalog
     {
         points = 0;
         return !string.IsNullOrWhiteSpace(id)
-            && Data.Value.Points.TryGetValue(id.Trim(), out points);
+            && Data.Value.Points.TryGetValue(RewardPoolCatalog.CurrentCardId(id.Trim()), out points);
     }
 
     public static int TotalPoints(IEnumerable<string> ids)
@@ -55,7 +55,7 @@ public static class RewardPoolConstructionCatalog
         {
             if (!TryGetPoints(id, out var points))
                 throw new ArgumentException($"No construction price is defined for '{id ?? "<null>"}'.", nameof(ids));
-            if (seen.Add(id.Trim()))
+            if (seen.Add(RewardPoolCatalog.CurrentCardId(id.Trim())))
                 total = checked(total + points);
         }
         return total;
@@ -85,7 +85,7 @@ public static class RewardPoolConstructionCatalog
         var cardProfiles = new Dictionary<string, (string Origin, string Kind, string Rarity)>(StringComparer.Ordinal);
         foreach (var entry in pricing.RootElement.GetProperty("cards").EnumerateArray())
         {
-            var id = RequiredString(entry, "id");
+            var id = RewardPoolCatalog.CurrentCardId(RequiredString(entry, "id"));
             var value = entry.GetProperty("points").GetInt32();
             var required = RequiredString(entry, "kind") == "required";
             if (!id.StartsWith("CARD.", StringComparison.Ordinal)
@@ -113,8 +113,7 @@ public static class RewardPoolConstructionCatalog
                 || origin == RewardPoolCardOrigin.ThermalVortex)
                 throw new InvalidDataException($"Invalid or duplicate construction package: {id}.");
 
-            var cardIds = entry.GetProperty("cardIds").EnumerateArray()
-                .Select(card => card.GetString() ?? string.Empty).ToArray();
+            var cardIds = ReadCardIds(entry, "cardIds");
             if (cardIds.Length == 0
                 || cardIds.Distinct(StringComparer.Ordinal).Count() != cardIds.Length
                 || cardIds.Any(cardId => !points.TryGetValue(cardId, out var value) || value == 0))
@@ -123,9 +122,9 @@ public static class RewardPoolConstructionCatalog
             var isSupport = entry.GetProperty("isSupport").GetBoolean();
             var axes = entry.GetProperty("axes").EnumerateArray().Select(axis => new RewardPoolPackageAxis(
                 RequiredString(axis, "id"), RequiredString(axis, "nameZh"), RequiredString(axis, "nameEn"),
-                Array.AsReadOnly(axis.GetProperty("cardIds").EnumerateArray().Select(card => card.GetString()).ToArray())))
+                Array.AsReadOnly(ReadCardIds(axis, "cardIds"))))
                 .ToArray();
-            var bridges = entry.GetProperty("bridgeCardIds").EnumerateArray().Select(card => card.GetString()).ToArray();
+            var bridges = ReadCardIds(entry, "bridgeCardIds");
             if ((!isSupport && (axes.Length != 2 || bridges.Length == 0))
                 || axes.Any(axis => axis.CardIds.Count == 0 || axis.CardIds.Distinct(StringComparer.Ordinal).Count() != axis.CardIds.Count
                     || axis.CardIds.Any(cardId => !cardIds.Contains(cardId, StringComparer.Ordinal)))
@@ -135,9 +134,9 @@ public static class RewardPoolConstructionCatalog
                 throw new InvalidDataException($"Invalid axes or bridges in construction package: {id}.");
 
             var core = variantVersion > 0 && !isSupport
-                ? entry.GetProperty("coreCardIds").EnumerateArray().Select(card => card.GetString()).ToArray() : Array.Empty<string>();
+                ? ReadCardIds(entry, "coreCardIds") : Array.Empty<string>();
             var accessories = variantVersion > 0 && !isSupport
-                ? entry.GetProperty("accessoryCardIds").EnumerateArray().Select(card => card.GetString()).ToArray() : Array.Empty<string>();
+                ? ReadCardIds(entry, "accessoryCardIds") : Array.Empty<string>();
             if (variantVersion > 0 && !isSupport
                 && (core.Length == 0 || core.Length >= cardIds.Length
                     || core.Distinct(StringComparer.Ordinal).Count() != core.Length
@@ -168,14 +167,17 @@ public static class RewardPoolConstructionCatalog
             });
         }
 
-        var genericIds = packageDocument.RootElement.GetProperty("genericCardIds").EnumerateArray()
-            .Select(card => card.GetString()).ToArray();
+        var genericIds = ReadCardIds(packageDocument.RootElement, "genericCardIds");
         if (genericIds.Length < 20 || genericIds.Distinct(StringComparer.Ordinal).Count() != genericIds.Length
             || genericIds.Any(id => !points.TryGetValue(id, out var value) || value == 0))
             throw new InvalidDataException("Invalid generic-card whitelist.");
         return new CatalogData(pricingVersion, packageVersion, variantVersion,
             new ReadOnlyDictionary<string, int>(points), packages.AsReadOnly(), Array.AsReadOnly(genericIds));
     }
+
+    private static string[] ReadCardIds(JsonElement entry, string property) =>
+        entry.GetProperty(property).EnumerateArray()
+            .Select(card => RewardPoolCatalog.CurrentCardId(card.GetString()) ?? string.Empty).ToArray();
 
     private static JsonDocument ReadResource(string fileName)
     {

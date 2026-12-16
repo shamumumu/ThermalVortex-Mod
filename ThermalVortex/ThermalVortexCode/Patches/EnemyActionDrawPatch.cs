@@ -5,8 +5,10 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Powers;
+using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
+using System.Reflection;
 using System.Threading;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Powers;
@@ -22,11 +24,8 @@ internal static class EnemyActionDrawPatch
         IEnumerable<Creature> __0,
         ref EnemyActionDrawResolution.ResolutionHandle __state)
     {
-        var players = __0?
-            .Select(creature => creature.Player)
-            .Where(player => player is not null)
-            .Distinct()
-            .ToList() ?? [];
+        var players = __0?.Select(creature => creature?.CombatState?.RunState)
+            .FirstOrDefault(runState => runState is not null)?.Players ?? [];
 
         __state = EnemyActionDrawResolution.Enter(__instance, players);
     }
@@ -53,6 +52,9 @@ internal static class EnemyActionDrawPatch
 internal static class EnemyActionDrawResolution
 {
     private static readonly AsyncLocal<ResolutionContext> Current = new();
+    private static readonly AsyncLocal<EffectCaptureScope> CurrentEffect = new();
+
+    internal static bool HasAttackObservers => Current.Value?.HasAttackObservers == true;
 
     internal static ResolutionHandle Enter(MoveState move, IReadOnlyList<Player> players) =>
         Enter(EnemyActionClassifier.Classify(move), players);
@@ -87,14 +89,24 @@ internal static class EnemyActionDrawResolution
         PowerModel changedPower,
         decimal amount,
         Creature applier) =>
-        Current.Value?.CapturePowerChange(observer, changedPower, amount, applier);
+        Current.Value?.CapturePowerChange(observer, changedPower, amount, applier, CurrentEffect.Value);
 
     internal static void CaptureStatusCard(
         EnemyActionDrawPower observer,
         CardModel card,
         PileType oldPileType,
         AbstractModel source) =>
-        Current.Value?.CaptureStatusCard(observer, card, oldPileType, source);
+        Current.Value?.CaptureStatusCard(observer, card, oldPileType, source, CurrentEffect.Value);
+
+    internal static IDisposable EnterEffectCapture()
+    {
+        if (Current.Value is null)
+            return null;
+
+        var scope = new EffectCaptureScope(CurrentEffect.Value);
+        CurrentEffect.Value = scope;
+        return scope;
+    }
 
     internal static async Task CompleteAsync(Task original, ResolutionHandle handle)
     {
@@ -109,7 +121,31 @@ internal static class EnemyActionDrawResolution
         }
     }
 
-    internal static void ResetForRunTransition() => Current.Value = null;
+    internal static void ResetForRunTransition()
+    {
+        Current.Value = null;
+        CurrentEffect.Value = null;
+    }
+
+    internal sealed class EffectCaptureScope(EffectCaptureScope previous) : IDisposable
+    {
+        private bool _captured;
+
+        internal bool TryCapture()
+        {
+            if (_captured)
+                return false;
+
+            _captured = true;
+            return true;
+        }
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(CurrentEffect.Value, this))
+                CurrentEffect.Value = previous;
+        }
+    }
 
     internal sealed class ResolutionHandle(
         ResolutionContext previous,
@@ -137,12 +173,9 @@ internal static class EnemyActionDrawResolution
 
     internal sealed class ResolutionContext
     {
-        private static readonly EnemyActionSummary OneAttackSegment = new(
-            EnemyActionKind.Any | EnemyActionKind.Attack,
-            1,
-            1,
-            0,
-            0);
+        private static readonly EnemyActionSummary OneGeneralSegment = new(EnemyActionKind.Any, 1, 0, 0, 0);
+        private static readonly EnemyActionSummary OneTargetedAttack = new(EnemyActionKind.Attack, 0, 1, 0, 0);
+        private static readonly EnemyActionSummary OneObservedPowerChange = new(EnemyActionKind.PowerChange, 0, 0, 1, 0);
 
         private static readonly EnemyActionSummary OneSummonSegment = new(
             EnemyActionKind.Any | EnemyActionKind.Summon,
@@ -160,10 +193,8 @@ internal static class EnemyActionDrawResolution
 
         private readonly IReadOnlyList<Player> _players;
         private readonly Dictionary<Player, int> _pendingDraws = [];
-        private readonly Dictionary<PowerModel, (decimal CurrentAmount, decimal Delta)> _capturedPowerChanges =
-            new(new ReferenceComparer<PowerModel>());
-        private readonly HashSet<CardModel> _capturedStatusCards = new(new ReferenceComparer<CardModel>());
         private readonly HashSet<object> _capturedAttackSegments = new(new ReferenceComparer<object>());
+        private readonly Dictionary<object, HashSet<Player>> _capturedAttackRecipients = new(ReferenceEqualityComparer.Instance);
         private readonly bool _hasAdvertisedAttack;
         private readonly bool _hasAdvertisedPowerChange;
         private readonly bool _hasAdvertisedSummon;
@@ -186,18 +217,24 @@ internal static class EnemyActionDrawResolution
             _remainingFallbackOtherCount = Math.Max(0, action.AnyCount - measuredIntentCount);
         }
 
+        internal bool HasAttackObservers => _players.Any(player => player.Creature is { IsAlive: true } creature
+            && (creature.GetPower<MaxxCPower>() is not null || creature.GetPower<MulcharmyFuwalosPower>() is not null));
+
         internal void CaptureAttackSegment(Player player, object segmentToken)
         {
+            if (_capturedAttackSegments.Add(segmentToken))
+            {
+                if (!_hasAdvertisedAttack)
+                    ConsumeFallbackOtherIntent();
+                Capture(OneGeneralSegment, _players);
+            }
+
             if (player is null || !_players.Contains(player))
                 return;
 
-            if (!_hasAdvertisedAttack
-                && _capturedAttackSegments.Add(segmentToken ?? new object()))
-            {
-                ConsumeFallbackOtherIntent();
-            }
-
-            Capture(OneAttackSegment, [player]);
+            if (!_capturedAttackRecipients.TryGetValue(segmentToken, out var recipients))
+                _capturedAttackRecipients[segmentToken] = recipients = new HashSet<Player>(ReferenceEqualityComparer.Instance);
+            Capture(OneTargetedAttack, SharedMonsterField.GetMembers(player).Where(recipients.Add));
         }
 
         internal void CaptureSummonSegment(Creature creature)
@@ -230,51 +267,56 @@ internal static class EnemyActionDrawResolution
             if (!_hasAdvertisedPowerChange)
                 ConsumeFallbackOtherIntent();
 
-            Capture(OnePowerChange, [player]);
+            Capture(OneGeneralSegment, _players);
+            Capture(OneObservedPowerChange, [player]);
         }
 
         internal void CapturePowerChange(
             EnemyActionDrawPower observer,
             PowerModel changedPower,
             decimal amount,
-            Creature applier)
+            Creature applier,
+            EffectCaptureScope effect)
         {
             if (observer is null
                 || changedPower?.Owner is null
-                || amount <= 0
-                || (applier is not null && !applier.IsEnemy))
+                || amount == 0
+                || applier is { IsEnemy: false }
+                || AshBlossomActionNegation.ResolveObservedEffectSource(observer) is { IsEnemy: false })
             {
                 return;
             }
 
-            var isEnemyBuff = changedPower.Type == PowerType.Buff && changedPower.Owner.IsEnemy;
-            var isPlayerDebuff = changedPower.Type == PowerType.Debuff
-                && changedPower.Owner.IsPlayer
-                && ReferenceEquals(changedPower.Owner, observer.Owner);
+            var isEnemyBuff = amount > 0 && changedPower.Type == PowerType.Buff && changedPower.Owner.IsEnemy;
+            var isPlayerDebuff = changedPower.Owner.Player is { } player && _players.Contains(player)
+                && EnemyActionClassifier.IsPlayerDebuff(changedPower, changedPower.Owner, amount, applier, observer);
             if (!isEnemyBuff && !isPlayerDebuff)
                 return;
 
-            var signature = (changedPower.Amount, amount);
-            if (!_capturedPowerChanges.TryGetValue(changedPower, out var previous)
-                || previous != signature)
+            // Every observer receives the same notification. Count its general
+            // trigger once and keep the individual trigger on the affected player.
+            if (effect?.TryCapture() == true)
             {
-                _capturedPowerChanges[changedPower] = signature;
                 if (!_hasAdvertisedPowerChange)
                     ConsumeFallbackOtherIntent();
+                Capture(OneGeneralSegment, _players);
             }
 
-            Capture(observer, OnePowerChange);
+            if (isEnemyBuff || ReferenceEquals(changedPower.Owner, observer.Owner))
+                Capture(observer, OneObservedPowerChange);
         }
 
         internal void CaptureStatusCard(
             EnemyActionDrawPower observer,
             CardModel card,
             PileType oldPileType,
-            AbstractModel source)
+            AbstractModel source,
+            EffectCaptureScope effect)
         {
             if (observer is null
-                || card?.Owner?.Creature?.IsPlayer != true
-                || !ReferenceEquals(card.Owner.Creature, observer.Owner)
+                || card?.Owner is not { } player
+                || !_players.Contains(player)
+                || player.Creature?.IsPlayer != true
                 || card.Type != CardType.Status
                 || card.Pile?.Type is not (PileType.Draw or PileType.Hand or PileType.Discard)
                 || oldPileType is PileType.Draw or PileType.Hand or PileType.Discard)
@@ -296,13 +338,15 @@ internal static class EnemyActionDrawResolution
                     card, card.Pile?.Type, source, observer))
                 return;
 
-            if (_capturedStatusCards.Add(card))
+            if (effect?.TryCapture() == true)
             {
                 if (!_hasAdvertisedPowerChange)
                     ConsumeFallbackOtherIntent();
+                Capture(OneGeneralSegment, _players);
             }
 
-            Capture(observer, OnePowerChange);
+            if (ReferenceEquals(player.Creature, observer.Owner))
+                Capture(observer, OneObservedPowerChange);
         }
 
         internal async Task Resolve(PlayerChoiceContext ctx)
@@ -320,12 +364,12 @@ internal static class EnemyActionDrawResolution
                 _remainingFallbackOtherCount = 0;
             }
 
-            var pending = _pendingDraws.ToList();
+            var pending = _players.Select(player => (player, _pendingDraws.GetValueOrDefault(player))).ToList();
             _pendingDraws.Clear();
 
             foreach (var (player, amount) in pending)
             {
-                if (player?.Creature is null || amount <= 0)
+                if (player.Creature?.IsAlive != true || amount <= 0)
                     continue;
 
                 await CardPileCmd.Draw(ctx, amount, player, false);
@@ -341,25 +385,17 @@ internal static class EnemyActionDrawResolution
 
             foreach (var player in players)
             {
-                var powers = player.Creature?.Powers
-                    .OfType<EnemyActionDrawPower>()
-                    .ToList() ?? [];
+                if (player.Creature is not { IsAlive: true } creature)
+                    continue;
 
-                foreach (var power in powers)
-                {
-                    var amount = power.CaptureDrawAmount(action);
-                    if (amount <= 0)
-                        continue;
-
-                    _pendingDraws.TryGetValue(player, out var current);
-                    _pendingDraws[player] = current + amount;
-                }
+                foreach (var power in creature.Powers.OfType<EnemyActionDrawPower>())
+                    Capture(power, action);
             }
         }
 
         private void Capture(EnemyActionDrawPower power, EnemyActionSummary action)
         {
-            if (power?.Owner?.Player is not { } player || !_players.Contains(player))
+            if (power?.Owner is not { IsAlive: true, Player: { } player } || !_players.Contains(player))
                 return;
 
             var amount = power.CaptureDrawAmount(action);
@@ -376,6 +412,30 @@ internal static class EnemyActionDrawResolution
                 _remainingFallbackOtherCount--;
         }
 
+    }
+}
+
+[HarmonyPatch]
+internal static class EnemyActionDrawEffectScopePatch
+{
+    [HarmonyTargetMethods]
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(typeof(Hook), nameof(Hook.AfterPowerAmountChanged));
+        yield return AccessTools.Method(typeof(Hook), nameof(Hook.AfterCardChangedPiles));
+    }
+
+    [HarmonyPrefix]
+    private static void Prefix(out IDisposable __state) => __state = EnemyActionDrawResolution.EnterEffectCapture();
+
+    [HarmonyPostfix]
+    private static void Postfix(IDisposable __state) => __state?.Dispose();
+
+    [HarmonyFinalizer]
+    private static Exception Finalizer(Exception __exception, IDisposable __state)
+    {
+        __state?.Dispose();
+        return __exception;
     }
 }
 

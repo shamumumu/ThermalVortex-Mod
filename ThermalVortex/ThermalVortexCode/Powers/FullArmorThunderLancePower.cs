@@ -20,7 +20,7 @@ public class FullArmorThunderLancePower : ThermalVortexPower
     // Display the field's next upkeep contribution. Amount records applications;
     // neither it nor this preview replaces the existing reward calculation.
     internal int UpkeepBlock => Owner?.Player is { } player
-        ? MonsterFieldService.GetMonsters(player)
+        ? SharedMonsterField.GetMonsters(player)
             .OfType<FullArmorThunderLance>()
             .Sum(source => source.CurrentUpkeepBlock)
         : 0;
@@ -28,7 +28,7 @@ public class FullArmorThunderLancePower : ThermalVortexPower
     public override Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
     {
         if (card is FullArmorThunderLance
-            && card.Owner?.Creature == Owner
+            && SharedMonsterField.Contains(Owner?.Player, card.Owner)
             && (oldPileType == MonsterFieldPile.FieldPileType
                 || card.Pile?.Type == MonsterFieldPile.FieldPileType))
         {
@@ -43,7 +43,7 @@ public class FullArmorThunderLancePower : ThermalVortexPower
         if (player.Creature != Owner)
             return;
 
-        var sources = MonsterFieldService.GetMonsters(player)
+        var sources = SharedMonsterField.GetMonsters(player)
             .OfType<FullArmorThunderLance>()
             .ToList();
         if (sources.Count == 0)
@@ -52,9 +52,8 @@ public class FullArmorThunderLancePower : ThermalVortexPower
             return;
         }
 
-        var currentTurn = player.PlayerCombatState?.TurnNumber ?? int.MinValue;
         var block = sources
-            .Where(source => source.SummonedTurn < currentTurn)
+            .Where(source => source.CanGrantUpkeep(player))
             .Sum(source => source.CurrentUpkeepBlock);
         if (block <= 0)
             return;
@@ -63,4 +62,6 @@ public class FullArmorThunderLancePower : ThermalVortexPower
         await ThermalVortexCommandCompat.GainBlock(
             Owner, block, ValueProp.Unpowered, null, false);
     }
+
+    internal void RefreshFieldSources() => InvokeDisplayAmountChanged();
 }

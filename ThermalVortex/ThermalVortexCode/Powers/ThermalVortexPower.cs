@@ -1,7 +1,6 @@
 ﻿using BaseLib.Abstracts;
 using BaseLib.Extensions;
 using MegaCrit.Sts2.Core.Entities.Powers;
-using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization.DynamicVars;
 using System.Text;
 using ThermalVortex.ThermalVortexCode.Extensions;
@@ -21,9 +20,6 @@ public abstract class ThermalVortexPower : CustomPowerModel
 
     protected override string SmartDescriptionLocKey =>
         PowerDescriptionValues.SelectDescriptionKey(this, base.SmartDescriptionLocKey);
-
-    protected override IEnumerable<IHoverTip> ExtraHoverTips =>
-        base.ExtraHoverTips.Concat(PowerExplanationBindings.Create(this));
 
     public override string CustomPackedIconPath => PowerIconFileName.PowerImagePath();
     public override string CustomBigIconPath => PowerIconFileName.BigPowerImagePath();

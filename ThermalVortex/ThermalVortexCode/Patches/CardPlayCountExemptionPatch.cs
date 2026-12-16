@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Hooks;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
@@ -51,10 +52,10 @@ internal static class CardPlayCountExemption
         }
     }
 
+    // BeforeCardPlayed snapshots the exemption. A later play of the same
+    // physical card must not change how earlier history entries are counted.
     internal static bool IsExempt(CardPlay cardPlay) =>
-        cardPlay is not null
-        && (ExemptCardPlays.TryGetValue(cardPlay, out _)
-            || IsExempt(cardPlay.Card));
+        cardPlay is not null && ExemptCardPlays.TryGetValue(cardPlay, out _);
 
     internal static void Remember(CardPlay cardPlay)
     {
@@ -140,13 +141,12 @@ internal static class CardPlayCountExemptionPatch
     private static bool AllowExemptCardThroughVelvetChoker(CardModel __0, ref bool __result) =>
         AllowExemptCard(__0, ref __result);
 
-    [HarmonyPatch(
-        typeof(VelvetChoker),
-        nameof(VelvetChoker.AfterCardPlayed),
-        [typeof(MegaCrit.Sts2.Core.GameActions.Multiplayer.PlayerChoiceContext), typeof(CardPlay)])]
-    [HarmonyPrefix]
-    private static bool SkipVelvetChokerCount(CardPlay __1, ref Task __result) =>
-        SkipExemptCount(__1, ref __result);
+    // The relic computes both its display and its limit from combat history.
+    // Keep its AfterCardPlayed notification intact so the UI still refreshes.
+    [HarmonyPatch(typeof(VelvetChoker), "GetCardsPlayedThisTurn")]
+    [HarmonyPostfix]
+    private static void ExcludeRememberedPlaysFromChoker(VelvetChoker __instance, ref int __result) =>
+        ExcludeRememberedPlays(__instance?.Owner, __instance?.Owner?.Creature?.CombatState, ref __result);
 
     [HarmonyPatch(
         typeof(Normality),
@@ -160,10 +160,12 @@ internal static class CardPlayCountExemptionPatch
     [HarmonyPostfix]
     private static void ExcludeRememberedPlaysFromNormality(
         Normality __instance,
-        ref int __result)
+        ref int __result) =>
+        ExcludeRememberedPlays(__instance?.Owner, __instance?.CombatState, ref __result);
+
+    private static void ExcludeRememberedPlays(Player player, ICombatState combatState, ref int count)
     {
-        if (__result <= 0
-            || __instance?.CombatState is not { } combatState
+        if (count <= 0 || player is null || combatState is null
             || CombatManager.Instance?.History is not { } history)
         {
             return;
@@ -171,12 +173,12 @@ internal static class CardPlayCountExemptionPatch
 
         var exemptCount = history.CardPlaysStarted.Count(entry =>
             entry.HappenedThisTurn(combatState)
-            && entry.CardPlay?.Card?.Owner == __instance.Owner
+            && entry.CardPlay?.Player == player
             && CardPlayCountExemption.IsExempt(entry.CardPlay));
-        __result = Math.Max(0, __result - exemptCount);
+        count = Math.Max(0, count - exemptCount);
     }
 
-    private static bool AllowExemptCard(CardModel card, ref bool result)
+    internal static bool AllowExemptCard(CardModel card, ref bool result)
     {
         if (!CardPlayCountExemption.IsExempt(card))
             return true;
@@ -185,7 +187,7 @@ internal static class CardPlayCountExemptionPatch
         return false;
     }
 
-    private static bool SkipExemptCount(CardPlay cardPlay, ref Task result)
+    internal static bool SkipExemptCount(CardPlay cardPlay, ref Task result)
     {
         if (!CardPlayCountExemption.IsExempt(cardPlay))
             return true;
@@ -193,4 +195,30 @@ internal static class CardPlayCountExemptionPatch
         result = Task.CompletedTask;
         return false;
     }
+}
+
+// Encore tracks both plays in progress and completed plays. Keep its hooks
+// paired even when an exempt summon is nested inside the last permitted play.
+[HarmonyPatch]
+internal static class EncorePlayCountExemptionPatch
+{
+    private const string PowerName = "MegaCrit.Sts2.Core.Models.Powers.EncorePower";
+
+    [HarmonyPrepare]
+    private static bool Prepare() => typeof(PowerModel).Assembly.GetType(PowerName) is not null;
+
+    [HarmonyPatch(PowerName, nameof(PowerModel.ShouldPlay), MethodType.Normal)]
+    [HarmonyPrefix]
+    private static bool AllowExemptPlay(CardModel __0, ref bool __result) =>
+        CardPlayCountExemptionPatch.AllowExemptCard(__0, ref __result);
+
+    [HarmonyPatch(PowerName, nameof(PowerModel.BeforeCardPlayed), MethodType.Normal)]
+    [HarmonyPrefix]
+    private static bool SkipPendingPlay(CardPlay __0, ref Task __result) =>
+        CardPlayCountExemptionPatch.SkipExemptCount(__0, ref __result);
+
+    [HarmonyPatch(PowerName, nameof(PowerModel.AfterCardPlayed), MethodType.Normal)]
+    [HarmonyPrefix]
+    private static bool SkipCompletedPlay(CardPlay __1, ref Task __result) =>
+        CardPlayCountExemptionPatch.SkipExemptCount(__1, ref __result);
 }

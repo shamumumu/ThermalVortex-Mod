@@ -3,6 +3,8 @@ using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
+using MegaCrit.Sts2.Core.Models;
+using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
@@ -10,6 +12,12 @@ public class MirrorForcePower : ThermalVortexPower
 {
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Single;
+
+    public override Task AfterApplied(Creature target, CardModel source)
+    {
+        MirrorForceVfx.Arm(target, this);
+        return Task.CompletedTask;
+    }
 
     public void TriggerNegation() => Flash();
 

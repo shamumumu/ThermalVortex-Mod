@@ -25,11 +25,11 @@
     "THERMALVORTEX_DEVOUR_STATUS.upkeepVulnerableAll": "每回合开始时给予所有敌人 {Amount} 层易伤",
     "THERMALVORTEX_DEVOUR_STATUS.materialDamage": "作为素材使用时，选择1名敌人，造成 {Amount} 点伤害",
     "THERMALVORTEX_DEVOUR_STATUS.faraEffect": "不会成为敌人攻击的目标；作为素材使用后重新特殊召唤",
-    "THERMALVORTEX_DEVOUR_STATUS.contractBook": "每回合开始获得2点能量，常规抽牌少抽 {DrawReduction} 张；每份继承效果分别累加，抽牌减量保留其来源的升级状态",
+    "THERMALVORTEX_DEVOUR_STATUS.contractBook": "每回合开始获得{EnergyGain}点能量，常规抽牌少抽{DrawReduction}张。每份继承效果分别累加。",
     "THERMALVORTEX_DEVOUR_STATUS.badge": "吞×{Count}",
     "THERMALVORTEX_DEVOUR_STATUS.pieceControl": "召唤后，查看牌堆顶{Amount}张，可弃掉任意张；不足时保留原牌序，将弃牌堆洗混补到底部",
     "THERMALVORTEX_DEVOUR_STATUS.pieceDraw": "召唤后，抽{Amount}张牌",
     "THERMALVORTEX_DEVOUR_STATUS.pieceEnergy": "召唤后，获得{Amount}点能量",
-    "THERMALVORTEX_DEVOUR_STATUS.pieceHeal": "召唤后，玩家恢复{Amount}点生命",
-    "THERMALVORTEX_DEVOUR_STATUS.pieceFusion": "在场时，每次友方怪兽召唤后，可用手牌和场上素材融合；同一事件仅一次，新入场可继续触发"
+    "THERMALVORTEX_DEVOUR_STATUS.pieceHeal": "召唤后，本场战斗你的所有千年卡获得保留",
+    "THERMALVORTEX_DEVOUR_STATUS.pieceFusion": "召唤后，本场战斗所有合法怪兽都可作为要求千年怪兽的融合素材"
 }

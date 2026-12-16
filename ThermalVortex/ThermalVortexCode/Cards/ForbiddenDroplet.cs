@@ -1,10 +1,9 @@
 using BaseLib.Utils;
-using MegaCrit.Sts2.Core.Commands;
+using ThermalVortex.ThermalVortexCode.MonsterField;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Powers;
-using MegaCrit.Sts2.Core.Random;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.Commands;
 
@@ -29,8 +28,18 @@ public class ForbiddenDroplet : MainDeckCard
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var candidates = CardPile.GetCards(Owner, PileType.Hand)
-            .Where(card => card != this)
+        var owner = Owner;
+        var runState = owner.RunState;
+        var combatState = owner.Creature.CombatState;
+        var rng = runState?.Rng?.CombatTargets;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        bool IsCurrentCombat() => valid() && ReferenceEquals(Owner, owner)
+            && ReferenceEquals(owner.RunState, runState);
+        if (!IsCurrentCombat() || rng is null)
+            return;
+
+        var candidates = CardSelectionHelper.PileCards(owner, PileType.Hand)
+            .Where(card => !ReferenceEquals(card, this))
             .ToList();
         if (candidates.Count == 0)
             return;
@@ -39,11 +48,19 @@ public class ForbiddenDroplet : MainDeckCard
         var strengthLoss = CurrentUpgradeLevel > 0 ? 3 : 2;
         foreach (var card in selected)
         {
-            await CardCmd.Exhaust(ctx, card, false, false);
+            if (!IsCurrentCombat())
+                return;
 
-            var enemy = RandomEnemy();
-            if (enemy is not null)
-                await ThermalVortexCommandCompat.ApplyPower<StrengthPower>(ctx, enemy, -strengthLoss, Owner.Creature, this, false);
+            if (!await ExhaustPayment.TryExhaust(ctx, owner, card, PileType.Hand))
+                continue;
+
+            if (!IsCurrentCombat())
+                return;
+
+            var enemies = combatState.HittableEnemies.Where(enemy => enemy.IsAlive).ToList();
+            if (enemies.Count > 0)
+                await ThermalVortexCommandCompat.ApplyPower<StrengthPower>(
+                    ctx, rng.NextItem(enemies), -strengthLoss, owner.Creature, this, false);
         }
     }
 
@@ -60,16 +77,6 @@ public class ForbiddenDroplet : MainDeckCard
             cancelable: true,
             automatedSelectionCount: 1,
             sourceCard: this);
-
-    private MegaCrit.Sts2.Core.Entities.Creatures.Creature RandomEnemy()
-    {
-        var enemies = Owner.Creature.CombatState.HittableEnemies.ToList();
-        if (enemies.Count == 0)
-            return null;
-
-        var rng = Owner.RunState?.Rng?.CombatTargets ?? Rng.Chaotic;
-        return rng.NextItem(enemies);
-    }
 
     protected override void OnUpgrade() => ConstructedUpgrade();
 }

@@ -17,7 +17,7 @@ public class CircuitTalismanBeast : XyzMonsterCard
     public const int RequiredMaterials = 2;
     public const int BaseMaxHp = 5;
     public const int ConsumedBlock = 8;
-    public const int UpgradedConsumedBlock = 12;
+    public const int UpgradedConsumedBlock = 14;
     public int CurrentConsumedBlock => UpgradeVarValue("ConsumedBlock");
     public override int MinimumMaterials => RequiredMaterials;
     public override int MaximumMaterials => RequiredMaterials;
@@ -25,7 +25,7 @@ public class CircuitTalismanBeast : XyzMonsterCard
 
     public CircuitTalismanBeast() : base(CardType.Skill, CardRarity.Basic, TargetType.Self)
     {
-        WithUpgradeVar("Weak", 1, 2);
+        WithUpgradeVar("Weak", 2, 3);
         WithUpgradeVar("ConsumedBlock", ConsumedBlock, UpgradedConsumedBlock);
         WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
         WithExplanations(

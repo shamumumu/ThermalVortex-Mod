@@ -12,14 +12,14 @@ using ThermalVortex.ThermalVortexCode.Commands;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Powers;
-using ThermalVortex.ThermalVortexCode.RewardPools;
+using ThermalVortex.ThermalVortexCode.Relics;
 using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
 public class MillenniumGrandThief : XyzMonsterCard, IMillenniumCard, IMillenniumMonster, IMonsterFieldEnterResolvedListener
 {
-    public const int RequiredMaterials = 2;
+    public const int RequiredMaterials = 3;
     public const int BaseMaxHp = 5;
     public override int MinimumMaterials => RequiredMaterials;
     public override int MaximumMaterials => RequiredMaterials;
@@ -51,11 +51,14 @@ public class MillenniumGrandThief : XyzMonsterCard, IMillenniumCard, IMillennium
 
     public async Task AfterMonsterEnteredFieldResolved(PlayerChoiceContext ctx, MonsterFieldEnterEvent enterEvent)
     {
-        var isValid = MonsterFieldService.CaptureMaterialUseValidity(Owner);
-        if (!isValid())
+        var owner = Owner;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        var sameEntry = MonsterFieldService.CaptureSharedFieldTarget(owner, enterEvent.Card);
+        bool IsCurrent() => valid() && sameEntry() && ReferenceEquals(owner, Owner);
+        if (!IsCurrent())
             return;
 
-        var offers = GetAffordableOffers(Owner.Gold, CurrentUpgradeLevel > 0);
+        var offers = GetAffordableOffers(owner.Gold, CurrentUpgradeLevel > 0);
         if (offers.Count == 0)
             return;
 
@@ -68,17 +71,17 @@ public class MillenniumGrandThief : XyzMonsterCard, IMillenniumCard, IMillennium
             "THERMALVORTEX-MILLENNIUM_GRAND_THIEF.selectionPrompt",
             cancelable: true,
             sourceCard: this) as MillenniumGrandThief;
-        if (!isValid() || chosen is null || chosen.GoldOfferPieces <= 0
+        if (!IsCurrent() || chosen is null || chosen.GoldOfferPieces <= 0
             || !choices.Any(card => ReferenceEquals(card, chosen))
             || Owner.Gold < chosen.GoldOfferPrice)
             return;
 
         var goldBefore = Owner.Gold;
         await PlayerCmd.LoseGold(chosen.GoldOfferPrice, Owner, GoldLossType.Spent);
-        if (!isValid() || goldBefore - Owner.Gold < chosen.GoldOfferPrice)
+        if (!IsCurrent() || goldBefore - owner.Gold < chosen.GoldOfferPrice)
             return;
 
-        for (var i = 0; i < chosen.GoldOfferPieces && isValid(); i++)
+        for (var i = 0; i < chosen.GoldOfferPieces && IsCurrent(); i++)
             await MillenniumSeries.AddChosenSealedPieceToHand(ctx, Owner, this);
     }
 
@@ -137,7 +140,7 @@ public class ExodiaSummoner : XyzMonsterCard, IMillenniumCard, IMillenniumMonste
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_UNIQUE_HAND"),
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_MONSTER"),
-            KeywordExplanation("THERMALVORTEX-MILLENNIUM_REWARD_MONSTER", _ => LocManager.Instance?.Language != "zhs"));
+            KeywordExplanation("THERMALVORTEX-MILLENNIUM_REWARD_MONSTER"));
     }
 
     protected override Task OnPlay(PlayerChoiceContext ctx, CardPlay play) => Task.CompletedTask;
@@ -170,7 +173,7 @@ public class MillenniumMasterKey : XyzMonsterCard, IMillenniumCard, IMillenniumM
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_UNIQUE_HAND"),
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_MONSTER"),
-            KeywordExplanation("THERMALVORTEX-MILLENNIUM_REWARD_MONSTER", _ => LocManager.Instance?.Language != "zhs"));
+            KeywordExplanation("THERMALVORTEX-MILLENNIUM_REWARD_MONSTER"));
     }
 
     protected override Task OnPlay(PlayerChoiceContext ctx, CardPlay play) => Task.CompletedTask;
@@ -178,7 +181,7 @@ public class MillenniumMasterKey : XyzMonsterCard, IMillenniumCard, IMillenniumM
     public async Task AfterMonsterEnteredFieldResolved(PlayerChoiceContext ctx, MonsterFieldEnterEvent enterEvent)
     {
         var isValid = MonsterFieldService.CaptureMaterialUseValidity(Owner);
-        foreach (var model in MillenniumExtraDeckGeneration.GetMainRewardMillenniumMonsters())
+        foreach (var model in MillenniumExtraDeckGeneration.GetMainRewardMillenniumMonsters(Owner))
         {
             if (!isValid())
                 return;
@@ -234,7 +237,7 @@ public class EvilExodia : XyzMonsterCard, IMillenniumCard, IMillenniumMonster,
 
     public async Task AfterMonsterEnteredFieldResolved(PlayerChoiceContext ctx, MonsterFieldEnterEvent enterEvent)
     {
-        var damage = MillenniumResolution.GetSummonAmount(enterEvent.Card, Math.Max(MinimumMaterials, Materials));
+        var damage = MillenniumResolution.GetSummonAmount(enterEvent.Card, GoddessSkirt.EffectMaterials(this));
         var target = _summonTarget;
         _summonTarget = null;
         if (damage <= 0)
@@ -249,7 +252,7 @@ public class EvilExodia : XyzMonsterCard, IMillenniumCard, IMillenniumMonster,
     }
 
     private decimal GetDamageMultiplier() =>
-        MillenniumResolution.GetSummonAmount(this, Math.Max(MinimumMaterials, Materials));
+        MillenniumResolution.GetSummonAmount(this, GoddessSkirt.EffectMaterials(this));
 
     protected override void OnUpgrade() => ConstructedUpgrade();
 }
@@ -284,7 +287,7 @@ public class ExodiaGuardian : XyzMonsterCard, IMillenniumCard, IMillenniumMonste
         if (!MonsterFieldService.CaptureMaterialUseValidity(Owner)())
             return;
 
-        var block = MillenniumResolution.GetSummonAmount(enterEvent.Card, Math.Max(MinimumMaterials, Materials));
+        var block = MillenniumResolution.GetSummonAmount(enterEvent.Card, GoddessSkirt.EffectMaterials(this));
         if (block <= 0)
             return;
 
@@ -299,11 +302,9 @@ internal static class MillenniumExtraDeckGeneration
 {
     // Canonical series markers follow Chinese names, regardless of the display language.
     // Intersect with the reward catalog before generating to exclude tokens and extra-deck monsters.
-    internal static IReadOnlyList<CardModel> GetMainRewardMillenniumMonsters() =>
-        RewardPoolCatalog.GetMainRewardCandidates(RewardPoolCardOrigin.ThermalVortex)
-            .Where(card => card is MonsterCard
-                && card is not ExtraDeckCard
-                && MillenniumSeries.IsMillenniumMonster(card)
+    internal static IReadOnlyList<CardModel> GetMainRewardMillenniumMonsters(Player player) =>
+        MillenniumSeries.MainRewardMonsters(player)
+            .Where(card => MillenniumSeries.IsMillenniumMonster(card)
                 && !MillenniumSeries.IsSealedPiece(card))
             .DistinctBy(card => card.Id)
             .ToArray();
@@ -315,7 +316,7 @@ internal static class MillenniumExtraDeckGeneration
         if (combat is null || rng is null)
             return null;
 
-        var candidates = GetMainRewardMillenniumMonsters();
+        var candidates = GetMainRewardMillenniumMonsters(player);
         return candidates.Count == 0 ? null : combat.CreateCard(rng.NextItem(candidates), player);
     }
 }

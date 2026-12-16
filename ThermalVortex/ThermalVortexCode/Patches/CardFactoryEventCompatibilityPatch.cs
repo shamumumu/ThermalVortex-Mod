@@ -117,7 +117,8 @@ internal static class CardFactoryEventCompatibilityPatch
     }
 
     private static IEnumerable<CardModel> GetPossibleExtraDeckCards(Player player, CardCreationOptions options) =>
-        options.GetPossibleCards(player).Where(card => card is XyzMonsterCard);
+        options.GetPossibleCards(player).Where(card =>
+            card is XyzMonsterCard && !ThermalVortexRewardFilters.IsNativeFavoriteContactReward(card, player));
 }
 
 [HarmonyPatch(
@@ -451,6 +452,11 @@ internal static class MerchantCardStock
         if (RewardGrantPolicies.IsConstructedMode(player))
             options = RewardPoolCandidateResolver.GetStableSelectedMainRewardCards(player);
 
+        var favoriteContact = ModelDb.Card<FavoriteContact>();
+        if (ThermalVortexRewardFilters.IsNativeFavoriteContactReward(favoriteContact, player)
+            && !options.Any(card => card.Id == favoriteContact.Id))
+            options = options.Append(favoriteContact);
+
         return PreparePool(runState, player, options, colorless: false);
     }
 
@@ -482,12 +488,16 @@ internal static class MerchantCardStock
         return (options ?? [])
             .Where(card => card is { Rarity: CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare }
                 && !ThermalVortexRewardFilters.IsAlwaysDirectRewardExcluded(card)
-                && !ThermalVortexRewardFilters.IsExtraDeckRewardCard(card)
+                && (!ThermalVortexRewardFilters.IsExtraDeckRewardCard(card)
+                    || !colorless && ThermalVortexRewardFilters.IsNativeFavoriteContactReward(card, player))
                 && RewardPoolCandidateResolver.MatchesMultiplayerConstraint(card, constraint)
                 && (colorless
                     ? RewardPoolCandidateResolver.IsOrdinaryColorlessRewardCandidate(card)
                     : !RewardPoolCandidateResolver.IsOrdinaryColorlessRewardCandidate(card)
-                        && (core?.IsConstructedRewardPoolEnabled != true || core.IsMainDeckRewardAllowed(card))));
+                        && (core?.IsConstructedRewardPoolEnabled != true
+                            || (card is FavoriteContact
+                                ? core.IsExtraDeckRewardAllowed(card)
+                                : core.IsMainDeckRewardAllowed(card)))));
     }
 
     internal static CardCreationResult CreateFallback(
@@ -530,39 +540,48 @@ internal static class MerchantCardStock
 
 [HarmonyPatch(
     typeof(CardFactory),
+    nameof(CardFactory.GetDefaultTransformationOptions),
+    [typeof(CardModel), typeof(bool)])]
+internal static class ThermalVortexDefaultTransformPreviewPatch
+{
+    [HarmonyPrefix]
+    private static bool ResolveOptions(CardModel __0, bool __1, ref IEnumerable<CardModel> __result)
+    {
+        if (!ThermalVortexTransformOptions.Handles(__0))
+            return true;
+
+        __result = ThermalVortexTransformOptions.Preview(__0, __1);
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(CardTransformation), MethodType.Constructor,
+    [typeof(CardModel), typeof(IEnumerable<CardModel>)])]
+internal static class ThermalVortexExplicitTransformPreviewPatch
+{
+    [HarmonyPrefix]
+    private static void FilterOptions(CardModel __0, ref IEnumerable<CardModel> __1)
+    {
+        // NTransformPreview reads ReplacementOptions directly for this overload.
+        if (__1 is not null && ThermalVortexTransformOptions.Handles(__0))
+            __1 = ThermalVortexTransformOptions.Preview(__0, __0.CombatState is not null, __1);
+    }
+}
+
+[HarmonyPatch(
+    typeof(CardFactory),
     nameof(CardFactory.CreateRandomCardForTransform),
     [typeof(CardModel), typeof(bool), typeof(Rng)])]
 internal static class CardFactoryThermalVortexDefaultTransformPatch
 {
     [HarmonyPrefix]
-    private static bool UseSelectedPoolForPermanentTransform(
-        CardModel __0,
-        bool __1,
-        Rng __2,
-        ref CardModel __result,
-        out bool __state)
+    private static bool Create(CardModel __0, bool __1, Rng __2, ref CardModel __result)
     {
-        __state = ThermalVortexTransformFallback.TryCreateSelectedPoolTransform(
-            __0,
-            __1,
-            __2,
-            out var selected);
-        if (__state)
-            __result = selected;
+        if (!ThermalVortexTransformOptions.Handles(__0))
+            return true;
 
-        return !__state;
-    }
-
-    [HarmonyPostfix]
-    private static void KeepThermalVortexTransformsInPool(
-        CardModel __0,
-        bool __1,
-        Rng __2,
-        bool __state,
-        ref CardModel __result)
-    {
-        if (!__state)
-            __result = ThermalVortexTransformFallback.Select(__0, __1, __2, __result);
+        __result = ThermalVortexTransformOptions.Create(__0, __1, __2);
+        return false;
     }
 }
 
@@ -573,257 +592,83 @@ internal static class CardFactoryThermalVortexDefaultTransformPatch
 internal static class CardFactoryThermalVortexExplicitTransformPatch
 {
     [HarmonyPrefix]
-    private static bool UseSelectedPoolForPermanentTransform(
-        CardModel __0,
-        bool __2,
-        Rng __3,
-        ref CardModel __result,
-        out bool __state)
+    private static bool Create(
+        CardModel __0, IEnumerable<CardModel> __1, bool __2, Rng __3, ref CardModel __result)
     {
-        __state = ThermalVortexTransformFallback.TryCreateSelectedPoolTransform(
-            __0,
-            __2,
-            __3,
-            out var selected);
-        if (__state)
-            __result = selected;
+        if (__1 is null || !ThermalVortexTransformOptions.Handles(__0))
+            return true;
 
-        return !__state;
-    }
-
-    [HarmonyPostfix]
-    private static void KeepThermalVortexTransformsInPool(
-        CardModel __0,
-        bool __2,
-        Rng __3,
-        bool __state,
-        ref CardModel __result)
-    {
-        if (!__state)
-            __result = ThermalVortexTransformFallback.Select(__0, __2, __3, __result);
+        __result = ThermalVortexTransformOptions.Create(__0, __2, __3, __1);
+        return false;
     }
 }
 
-internal static class ThermalVortexTransformFallback
+internal static class ThermalVortexTransformOptions
 {
-    /// <summary>
-    /// Intercepts only permanent transforms in manual construction mode. The
-    /// native overload is skipped so an empty selected pool cannot silently
-    /// fall back to an unselected card or consume transform RNG.
-    /// </summary>
-    internal static bool TryCreateSelectedPoolTransform(
-        CardModel source,
-        bool isInCombat,
-        Rng rng,
-        out CardModel result)
-    {
-        result = null;
-        if (!ShouldUseSelectedPool(source, isInCombat))
-            return false;
+    // Preserve the native pools for curses, statuses, quests, ancient, event,
+    // token and colorless cards. Fixed replacements never enter these hooks.
+    internal static bool Handles(CardModel source) =>
+        source is { IsMutable: true } and not ExtraDeckCard
+        && source.Owner?.Character is ThermalVortexCharacter
+        && source.Rarity is (CardRarity.Basic or CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare)
+        && source.Type is not (CardType.Quest or CardType.Curse or CardType.Status)
+        && source.Pool is not null and not MegaCrit.Sts2.Core.Models.CardPools.ColorlessCardPool;
 
-        var candidates = GetSelectedPoolCandidates(source);
-        if (candidates.Count == 0)
+    internal static IEnumerable<CardModel> Preview(
+        CardModel source, bool inCombat, IEnumerable<CardModel> explicitOptions = null)
+    {
+        var options = Resolve(source, inCombat, explicitOptions);
+        // The preview cycles a non-empty list. Resolve excludes the source ID
+        // again if this placeholder reaches the explicit factory overload.
+        return options.Length > 0 ? options : [source];
+    }
+
+    internal static CardModel Create(
+        CardModel source, bool inCombat, Rng rng, IEnumerable<CardModel> explicitOptions = null)
+    {
+        // Filter before drawing to avoid registering a discarded result or
+        // advancing the transform RNG a second time.
+        var options = Resolve(source, inCombat, explicitOptions);
+        if (options.Length == 0)
         {
             RewardGrantDiagnostics.ObserveNoCandidateTransform(source);
-            result = CloneTransformSource(source);
-            return true;
+            return source.CardScope.CloneCard(source);
         }
 
-        var selected = SelectFallback(rng, candidates);
-        result = CreateTransformResult(source, selected);
-        if (result is not null)
-            return true;
-
-        RewardGrantDiagnostics.ObserveNoCandidateTransform(source);
-        result = CloneTransformSource(source);
-        return true;
+        return source.CardScope.CreateCard(rng.NextItem(options), source.Owner);
     }
 
-    internal static CardModel Select(
-        CardModel source,
-        bool isInCombat,
-        Rng rng,
-        CardModel current)
+    private static CardModel[] Resolve(
+        CardModel source, bool inCombat, IEnumerable<CardModel> explicitOptions)
     {
-        if (!TryGetLegacyCandidates(source, isInCombat, out var candidates))
-            return current;
+        var player = source.Owner;
+        var run = player.RunState;
+        var manual = !inCombat && RewardGrantPolicies.IsManualMode(player);
+        var options = explicitOptions ?? (manual
+            ? RewardPoolCandidateResolver.GetStableSelectedMainRewardCards(player)
+            : source.Pool.GetUnlockedCards(player.UnlockState, run.CardMultiplayerConstraint));
+        var candidates = options.Where(card =>
+            card is not null and not ExtraDeckCard
+            && card.Id != source.Id
+            && card.Rarity is (CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare)
+            && card.IsTransformable
+            && !ThermalVortexRewardFilters.IsAlwaysDirectRewardExcluded(card)
+            && (!inCombat || card.CanBeGeneratedInCombat)
+            && RewardPoolCandidateResolver.MatchesMultiplayerConstraint(card, run.CardMultiplayerConstraint)
+            && card.IsAllowedInRun(run));
 
-        if (IsSelectedFromCandidates(current, candidates))
-            return current;
+        if (!manual)
+            return candidates.ToArray();
 
-        var selected = SelectFallback(rng, candidates);
-        return CreateTransformResult(source, selected) ?? current;
-    }
-
-    internal static bool TryGetCandidates(
-        CardModel source,
-        bool isInCombat,
-        out IReadOnlyList<CardModel> candidates)
-    {
-        candidates = [];
-
-        var player = source?.Owner;
-        if (player?.Character is not ThermalVortexCharacter)
-            return false;
-
-        if (ShouldUseSelectedPool(source, isInCombat))
+        if (explicitOptions is not null)
         {
-            candidates = GetSelectedPoolCandidates(source);
-            return true;
+            var core = player.GetRelic<ThermalVortexCore>();
+            return candidates.Where(card => core.IsMainDeckRewardAllowed(card)
+                || RewardPoolCandidateResolver.IsOrdinaryColorlessRewardCandidate(card)).ToArray();
         }
 
-        return TryGetLegacyCandidates(source, isInCombat, out candidates);
-    }
-
-    private static bool ShouldUseSelectedPool(CardModel source, bool isInCombat)
-    {
-        var player = source?.Owner;
-        return !isInCombat
-            && source is not ExtraDeckCard
-            && player?.Character is ThermalVortexCharacter
-            && RewardGrantPolicies.IsManualMode(player);
-    }
-
-    private static IReadOnlyList<CardModel> GetSelectedPoolCandidates(CardModel source)
-    {
-        var player = source?.Owner;
-        if (player is null)
-            return [];
-
-        var allSelected = RewardPoolCandidateResolver
-            .GetStableSelectedMainRewardCards(player)
-            .Where(candidate => IsValidTransformCandidate(source, candidate, isInCombat: false))
-            .ToList();
-        var selectedFromSameSource = allSelected
-            .Where(candidate => SameCardPool(source, candidate))
-            .ToList();
-        return selectedFromSameSource.Count > 0
-            ? selectedFromSameSource
-            : allSelected;
-    }
-
-    private static bool TryGetLegacyCandidates(
-        CardModel source,
-        bool isInCombat,
-        out IReadOnlyList<CardModel> candidates)
-    {
-        candidates = [];
-
-        var player = source?.Owner;
-        if (player?.Character is not ThermalVortexCharacter)
-            return false;
-
-        var isManualMode = RewardGrantPolicies.IsManualMode(player);
-        if (isManualMode && source is ExtraDeckCard)
-            return false;
-
-        // Preserve the legacy ThermalVortex transform pool in standard mode.
-        // A card selected from another character may use its native pool only
-        // while the explicit manual construction that introduced it is active.
-        var useForeignNativePool = isManualMode
-            && source.Pool is not null
-            && source.Pool is not ThermalVortex.ThermalVortexCode.Character.ThermalVortexCardPool;
-        var cardPool = useForeignNativePool
-            ? source.Pool
-            : player.Character.CardPool;
-        if (cardPool is null)
-            return false;
-
-        var multiplayerConstraint = player.RunState?.CardMultiplayerConstraint ?? CardMultiplayerConstraint.None;
-        candidates = cardPool
-            .GetUnlockedCards(player.UnlockState, multiplayerConstraint)
-            .Where(card => IsValidTransformCandidate(source, card, isInCombat))
-            .ToList();
-
-        return candidates.Count > 0;
-    }
-
-    private static bool SameCardPool(CardModel source, CardModel candidate)
-    {
-        var sourcePool = source?.Pool;
-        var candidatePool = candidate?.Pool;
-        return sourcePool is not null
-            && candidatePool is not null
-            && (ReferenceEquals(sourcePool, candidatePool)
-                || sourcePool.GetType() == candidatePool.GetType());
-    }
-
-    private static bool IsValidTransformCandidate(
-        CardModel source,
-        CardModel candidate,
-        bool isInCombat)
-    {
-        var isSupportedMainCard = candidate is MainDeckCard
-            || candidate.GetType().Assembly == typeof(CardModel).Assembly;
-        if (!isSupportedMainCard
-            || candidate is ExtraDeckCard
-            || ThermalVortexRewardFilters.IsAlwaysDirectRewardExcluded(candidate))
-            return false;
-
-        if (!candidate.IsTransformable)
-            return false;
-
-        if (!AllowsAnyTransformRarity(source) && !IsStandardTransformRarity(candidate.Rarity))
-            return false;
-
-        if (isInCombat && !candidate.CanBeGeneratedInCombat)
-            return false;
-
-        if (source?.Id is not null && source.Id.Equals(candidate.Id))
-            return false;
-
-        return true;
-    }
-
-    private static bool AllowsAnyTransformRarity(CardModel source) =>
-        source?.Rarity is CardRarity.Status or CardRarity.Curse;
-
-    private static bool IsStandardTransformRarity(CardRarity rarity) =>
-        rarity is CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare;
-
-    private static bool IsSelectedFromCandidates(CardModel selected, IReadOnlyList<CardModel> candidates)
-    {
-        if (selected?.Id is null)
-            return false;
-
-        return candidates.Any(candidate => candidate?.Id is not null && candidate.Id.Equals(selected.Id));
-    }
-
-    private static CardModel CreateTransformResult(CardModel source, CardModel selected)
-    {
-        if (source?.Owner is null || selected is null)
-            return null;
-
-        return source.CardScope.CreateCard(selected, source.Owner);
-    }
-
-    private static CardModel CloneTransformSource(CardModel source)
-    {
-        if (source is null)
-            return null;
-
-        try
-        {
-            return source.CardScope.CloneCard(source) ?? source;
-        }
-        catch
-        {
-            return source;
-        }
-    }
-
-    private static CardModel SelectFallback(Rng rng, IReadOnlyList<CardModel> candidates)
-    {
-        if (candidates.Count == 0)
-            return null;
-
-        try
-        {
-            return rng?.NextItem(candidates) ?? candidates[0];
-        }
-        catch
-        {
-            return candidates[0];
-        }
+        var allSelected = candidates.ToArray();
+        var samePool = allSelected.Where(card => card.Pool?.GetType() == source.Pool.GetType()).ToArray();
+        return samePool.Length > 0 ? samePool : allSelected;
     }
 }

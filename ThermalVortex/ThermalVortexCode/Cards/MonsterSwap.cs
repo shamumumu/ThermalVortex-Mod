@@ -20,11 +20,11 @@ public class MonsterSwap : MainDeckCard
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || MonsterFieldService.GetMonsters(Owner).Count >= 2);
+        base.IsPlayable && (Owner is null || SharedMonsterField.GetMonsters(Owner).Count >= 2);
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var monsters = MonsterFieldService.GetMonsters(Owner).ToList();
+        var monsters = SharedMonsterField.GetMonsters(Owner).ToList();
         if (monsters.Count < 2)
             return;
 
@@ -39,10 +39,14 @@ public class MonsterSwap : MainDeckCard
         if (selected.Count < 2)
             return;
 
-        var left = monsters.IndexOf(selected[0]);
-        var right = monsters.IndexOf(selected[1]);
+        var currentField = SharedMonsterField.GetMonsters(Owner).ToList();
+        var left = currentField.FindIndex(card => ReferenceEquals(card, selected[0]));
+        var right = currentField.FindIndex(card => ReferenceEquals(card, selected[1]));
         if (left >= 0 && right >= 0)
-            MonsterFieldService.SwapMonstersByCardEffect(Owner, left, right);
+        {
+            (currentField[left], currentField[right]) = (currentField[right], currentField[left]);
+            await SharedMonsterField.Reorder(Owner, currentField, ctx);
+        }
     }
 
 }

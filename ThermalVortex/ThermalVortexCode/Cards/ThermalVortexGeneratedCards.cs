@@ -5,7 +5,8 @@ namespace ThermalVortex.ThermalVortexCode.Cards;
 internal static class ThermalVortexGeneratedCards
 {
     internal static bool IsGeneratedOnly(CardModel card) =>
-        CyberSeries.IsGeneratedOnly(card)
+        card is ThermalVortexCard { Rarity: CardRarity.Token }
+        || CyberSeries.IsGeneratedOnly(card)
         || card is ExodiaLeftArm or ExodiaRightArm or ExodiaLeftLeg or ExodiaRightLeg or ExodiaTorso
         || card is Slag
         || card is WingedDragonOfRaPhoenix or WingedDragonOfRa;

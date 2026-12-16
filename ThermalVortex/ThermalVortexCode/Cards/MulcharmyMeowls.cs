@@ -32,11 +32,7 @@ public class MulcharmyMeowls : MonsterCard, ICyberCopyableEffectProvider, IMonst
         yield return new EnemyActionDrawInheritedEffect(EnemyActionDrawEffectKind.Summon);
     }
 
-    public async Task AfterMonsterEnteredFieldResolved(
+    public Task AfterMonsterEnteredFieldResolved(
         PlayerChoiceContext ctx,
-        MonsterFieldEnterEvent enterEvent)
-    {
-        await CommonActions.ApplySelf<MulcharmyMeowlsPower>(ctx, this, 1, false);
-        Owner.Creature.GetPower<MulcharmyMeowlsPower>()?.BindSource(this);
-    }
+        MonsterFieldEnterEvent enterEvent) => CyberDevourState.SynchronizePersistentEffects(ctx, this);
 }

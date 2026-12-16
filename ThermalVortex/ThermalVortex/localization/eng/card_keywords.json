@@ -1,6 +1,6 @@
 {
-    "THERMALVORTEX-MILLENNIUM_REWARD_MONSTER.title": "Millennium Reward Monster",
-    "THERMALVORTEX-MILLENNIUM_REWARD_MONSTER.description": "A monster whose canonical Chinese name contains Millennium in Yugi Muto's main reward candidate catalog. Excludes sealed Pieces, other generated-only cards, and Extra Deck monsters. Generated copies last for this combat.",
+    "THERMALVORTEX-MILLENNIUM_REWARD_MONSTER.title": "Regular Millennium Monster",
+    "THERMALVORTEX-MILLENNIUM_REWARD_MONSTER.description": "A Millennium Monster in Yugi Muto's main reward catalog. Excludes sealed Pieces, generated-only cards, and Extra Deck monsters.",
     "THERMALVORTEX-MILLENNIUM_GOLD_EXCHANGE.title": "Trade Gold for Pieces",
     "THERMALVORTEX-MILLENNIUM_GOLD_EXCHANGE.description": "On Summon, choose one affordable total-price offer, or pay nothing. Pay 10 to the power of n Gold to choose n Pieces. Upgraded prices are 30% lower (7, 70, 700...). Choose each Piece from the two Arms, two Legs, and Torso. You may choose the same type more than once.",
     "THERMALVORTEX-MONSTER.title": "Monster",
@@ -45,12 +45,12 @@
     "THERMALVORTEX-MILLENNIUM_POWER.description": "A Power whose name contains Millennium.",
     "THERMALVORTEX-MILLENNIUM_COUNT.title": "Millennium Count",
     "THERMALVORTEX-MILLENNIUM_COUNT.description": "Millennium cards in your hand + Millennium monsters on your field + distinct Millennium Powers you have. Card plays and Summons use the count from before the action; Fusion locks it before paying materials. Cards leaving your hand during the action still count, and the newly Summoned monster adds no extra count. Powers with the same name count as 1, regardless of stacks.{HasCurrentMillenniumCount:\nCurrent Millennium Count: {CurrentMillenniumCount}.|}",
-    "THERMALVORTEX-MILLENNIUM_CROSS_RULE.title": "Millennium Cross",
-    "THERMALVORTEX-MILLENNIUM_CROSS_RULE.description": "Millennium Cross cannot be played and Exodia cannot be Summoned when your monster field is full.",
     "THERMALVORTEX-MILLENNIUM_UNIQUE_HAND.title": "Unique in Hand",
     "THERMALVORTEX-MILLENNIUM_UNIQUE_HAND.description": "Applies once per Piece type held in hand when playing a Millennium Card or successfully Summoning one of the five Millennium-series Extra Deck monsters. Snapshot the hand before play, excluding the played entity; for Extra Deck Summons, snapshot after paying materials and before Summon rewards. Pieces spent as materials do not count. After the card and Summon resolve, Sift, draw, gain Energy, then Fuse, once for a play and its own entry. Newly acquired Pieces apply from the next play or Summon. No per-turn limit. The Torso provides continuous Retain instead.",
     "THERMALVORTEX-MILLENNIUM_CONTROL.title": "Millennium Sift",
     "THERMALVORTEX-MILLENNIUM_CONTROL.description": "Look at the specified number of cards on top of your Draw pile. Discard any number, including zero. If needed, preserve the existing order and shuffle the Discard pile onto the bottom. Look at all available cards if there are too few. Refill only once per Sift; do not reshuffle cards discarded by that same Sift. Keep the remaining cards in order.",
     "THERMALVORTEX-MILLENNIUM_FUSION.title": "Millennium Fuse",
-    "THERMALVORTEX-MILLENNIUM_FUSION.description": "You may Fusion Summon using legal hand and field materials, with all conditions of upgraded Fusion. You may skip. Playing a card and Summoning that card share one opportunity, even with multiple hand, field, copied, or inherited sources. A newly Summoned monster is a new event and can trigger again if a field Right Leg effect remains."
+    "THERMALVORTEX-MILLENNIUM_FUSION.description": "You may Fusion Summon using legal hand and field materials, with all conditions of upgraded Fusion. You may skip. Playing a card and Summoning that card share one opportunity, even with multiple hand, field, copied, or inherited sources. A newly Summoned monster is a new event and can trigger again if a field Right Leg effect remains.",
+    "THERMALVORTEX-SMILE_GIFT.title": "Gift",
+    "THERMALVORTEX-SMILE_GIFT.description": "Gain 1[img]res://images/packed/sprite_fonts/colorless_energy_icon.png[/img], draw 1 card, or…"
 }

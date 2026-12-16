@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.ValueProps;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Powers;
+using ThermalVortex.ThermalVortexCode.Relics;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
@@ -20,7 +21,7 @@ internal static class CardEffectPreviewValues
     [
         "Damage", "HitCount", "FirstDamage", "RemainingHitCount", "Block", "Weak",
         "Materials", "MonsterHp", "LifeLoss", "Heal", "Draw", "HandCount",
-        "GeneratedPairs", "Count", "SelectedCount", "ReturnCount"
+        "GeneratedPairs", "GeneratedDragons", "Count", "SelectedCount", "ReturnCount"
     ];
 
     internal static void AddArgs(CardModel card, LocString locString)
@@ -66,7 +67,9 @@ internal static class CardEffectPreviewValues
         Creature target,
         IDictionary<string, decimal> values)
     {
-        if (card.DynamicVars.ContainsKey("Damage") && card.DynamicVars["Damage"] is DamageVar damage)
+        if (card is CyberDragon dragon)
+            values["Damage"] = PreviewDamage(card, target, dragon.SummonDamage);
+        else if (card.DynamicVars.ContainsKey("Damage") && card.DynamicVars["Damage"] is DamageVar damage)
             values["Damage"] = PreviewDamage(card, target, damage.BaseValue, damage.Props);
         else if (card.DynamicVars.ContainsKey("FixedDamage"))
             values["Damage"] = PreviewDamage(card, target, card.DynamicVars["FixedDamage"].BaseValue);
@@ -96,8 +99,7 @@ internal static class CardEffectPreviewValues
 
             case CyberNextDragon next:
             {
-                var count = next.GetDamageMaterialCount(
-                    MonsterFieldService.GetMonstersForPreview(owner).Count(monster => !CyberSeries.IsCyberMonster(monster)));
+                var count = next.GetDamageMaterialCount();
                 var inherited = CyberDevourState.GetInheritedAttackContribution(card);
                 values["Damage"] = PreviewDamage(card, target, FormulaUnit(card) + (count == 1 ? inherited : 0));
                 values["HitCount"] = count;
@@ -153,8 +155,7 @@ internal static class CardEffectPreviewValues
                     values["Materials"] = chimeraMaterials;
                     values["MonsterHp"] = ChimeratechOverdragon.MaxHpPerMaterial * chimeraMaterials
                         + CyberDevourState.GetMaxHpBonus(card);
-                    values["Damage"] = PreviewDamage(card, target, FormulaUnit(card) * chimeraMaterials
-                        + CyberDevourState.GetInheritedAttackContribution(card));
+                    values["Damage"] = PreviewDamage(card, target, FormulaUnit(card) * chimeraMaterials);
                 }
                 break;
 
@@ -186,6 +187,15 @@ internal static class CardEffectPreviewValues
                     values["MonsterHp"] = sphere.MonsterMaxHp;
                 break;
 
+            case BrilliantRebootKnight:
+            {
+                var removableBlock = owner.Creature.CombatState.Enemies
+                    .Where(enemy => enemy?.IsAlive == true)
+                    .Sum(enemy => (decimal)enemy.Block) + owner.Creature.Block;
+                values["Damage"] = removableBlock > 0 ? PreviewDamage(card, target, removableBlock) : 0;
+                break;
+            }
+
             case ChineseWok when state.SelectedCards is not null:
                 values["Heal"] = MaterialHealth(state.SelectedCards.Take(1));
                 break;
@@ -215,6 +225,7 @@ internal static class CardEffectPreviewValues
 
             case CyberSymbiosis:
                 values["GeneratedPairs"] = CyberSeries.GetCyberLarvaeGeneratedThisCombat(owner);
+                values["GeneratedDragons"] = CyberSeries.GetCyberDragonsGeneratedThisCombat(owner);
                 break;
 
             case PhantomSummoningGodExodia god when god.MillenniumCrossCount is { } lockedCount:
@@ -224,7 +235,7 @@ internal static class CardEffectPreviewValues
                 break;
 
             case WingedDragonOfRa ra when target?.IsEnemy == true:
-                values["Damage"] = PreviewDamage(card, null, ra.GetRecordedDamage(target), ValueProp.Unpowered);
+                values["Damage"] = PreviewDamage(card, target, ra.GetRecordedDamage(target), ValueProp.Unpowered);
                 break;
 
             case ForbiddenDroplet when state.SelectedCards is not null:
@@ -232,7 +243,7 @@ internal static class CardEffectPreviewValues
                 break;
 
             case CyberRepairPlant when card.CurrentUpgradeLevel > 0:
-                values["ReturnCount"] = CardSelectionHelper.DiscardPileCyberMonsters(owner).Count;
+                values["ReturnCount"] = CardSelectionHelper.ExhaustPileCyberMonsters(owner).Count;
                 break;
 
             case PotOfAvarice when state.SelectedCards is not null:
@@ -308,7 +319,8 @@ internal static class CardEffectPreviewValues
         if (target is null)
             return damage;
 
-        return CreatureCmd.GetDamageResultsPreview(runState, combatState, target, damage, props, dealer, card)
+        return CreatureCmd.GetDamageResultsPreview(runState, combatState, target, damage, props, dealer, card,
+                DamagePreviewTiming.Immediate)
             .Sum(result => result.TotalDamage + result.OverkillDamage);
     }
 
@@ -316,22 +328,25 @@ internal static class CardEffectPreviewValues
     {
         if (state.IsFusionSelection)
         {
-            count = state.SelectedCards?.Count ?? 0;
+            count = state.SelectedCards is { } selected ? GoddessSkirt.EffectMaterials(card, selected.Count) : 0;
             return state.SelectedCards is not null;
         }
 
-        count = card.Materials;
         if (HasCommittedMaterials(card))
+        {
+            count = GoddessSkirt.EffectMaterials(card);
             return true;
+        }
 
         // Fixed-count cards have a known result even before the particular
         // materials are chosen. Variable choices remain formulas until chosen.
         if (card is not DivineArsenalFurnaceGod && card.MinimumMaterials == card.MaximumMaterials)
         {
-            count = card.MinimumMaterials;
+            count = GoddessSkirt.EffectMaterials(card, card.MinimumMaterials);
             return true;
         }
 
+        count = card.Materials;
         return false;
     }
 

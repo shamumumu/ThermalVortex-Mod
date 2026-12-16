@@ -12,7 +12,7 @@ public class FurnaceStartup : MainDeckCard
     public override string PortraitPath => "furnace_startup.png".CardImagePath();
     public override string BetaPortraitPath => "furnace_startup.png".CardImagePath();
 
-    public FurnaceStartup() : base(2, CardType.Power, CardRarity.Rare, TargetType.Self)
+    public FurnaceStartup() : base(1, CardType.Power, CardRarity.Rare, TargetType.Self)
     {
         WithCostUpgradeBy(-1);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));

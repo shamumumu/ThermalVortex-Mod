@@ -181,6 +181,7 @@ internal static class ExtraDeckTopBarUi
     private static readonly FieldInfo TopBarPlayerField = AccessTools.Field(typeof(NTopBar), "_player");
 
     private static readonly Dictionary<NTopBar, VirtualPileTopBarState> TopBarStates = [];
+    private static readonly HashSet<NTopBar> InitializedTopBars = [];
     private static readonly Dictionary<NTopBarDeckButton, VirtualPileButtonState> ButtonStates = [];
     private static readonly Dictionary<NDeckViewScreen, VirtualPileButtonState> VirtualPileScreens = [];
 
@@ -194,6 +195,7 @@ internal static class ExtraDeckTopBarUi
 
         Detach(topBar, removeButton: true);
         RemoveOrphanedVirtualPileNodes(topBar);
+        InitializedTopBars.Add(topBar);
 
         var player = TopBarPlayerField?.GetValue(topBar) as Player;
         if (player is null || TryGetCore(player) is null || !IsValid(topBar.Deck))
@@ -209,6 +211,32 @@ internal static class ExtraDeckTopBarUi
                 out var extraUsesRightSideHBox))
         {
             MainFile.Logger.Info("Virtual-pile top-bar buttons could not clone the Extra Deck slot");
+            return;
+        }
+
+        if (player.GetRelic<ThermalVortexCore>() is null)
+        {
+            ConfigureVirtualPileButton(VirtualPileKind.ExtraDeck, extraMountNode, extraDeckButton);
+            var giftBar = new VirtualPileTopBarState(topBar, vanillaDeckButton, player);
+            var giftButton = new VirtualPileButtonState(giftBar, VirtualPileKind.ExtraDeck,
+                extraDeckButton, extraMountParent, extraMountNode, extraInsertIndex,
+                extraUsesRightSideHBox, player);
+            giftBar.SetButtons(null, giftButton);
+            TopBarStates[topBar] = giftBar;
+            ButtonStates[extraDeckButton] = giftButton;
+            try
+            {
+                giftButton.Mount();
+                InitializeVirtualPileButton(giftButton);
+                giftBar.RefreshAll(force: true);
+                Callable.From(giftBar.FinishLayoutAndNavigation).CallDeferred();
+            }
+            catch (Exception ex)
+            {
+                MainFile.Logger.Info($"Gift Extra Deck top-bar attach failed error={ex}");
+                Detach(topBar, removeButton: true);
+            }
+
             return;
         }
 
@@ -289,6 +317,8 @@ internal static class ExtraDeckTopBarUi
 
     internal static void Detach(NTopBar topBar, bool removeButton)
     {
+        if (!removeButton && topBar is not null)
+            InitializedTopBars.Remove(topBar);
         if (topBar is null || !TopBarStates.Remove(topBar, out var topBarState))
             return;
 
@@ -314,7 +344,24 @@ internal static class ExtraDeckTopBarUi
             Detach(topBar, removeButton: true);
 
         VirtualPileScreens.Clear();
+        InitializedTopBars.Clear();
         _openingContext = null;
+    }
+
+    internal static void ShowGiftExtraDeck(Player player)
+    {
+        foreach (var topBar in InitializedTopBars.ToArray())
+        {
+            if (!IsValid(topBar) || !ReferenceEquals(TopBarPlayerField?.GetValue(topBar), player))
+                continue;
+
+            Callable.From(() =>
+            {
+                if (IsValid(topBar) && !TopBarStates.ContainsKey(topBar)
+                    && ReferenceEquals(TopBarPlayerField?.GetValue(topBar), player))
+                    Attach(topBar);
+            }).CallDeferred();
+        }
     }
 
     internal static bool IsExtraDeckButton(NTopBarDeckButton button) =>
@@ -396,6 +443,10 @@ internal static class ExtraDeckTopBarUi
                 "static_hover_tips",
                 "THERMALVORTEX_CARDPILE_REWARD_POOL.description");
             AddRewardPoolCountArgs(description, core);
+        }
+        else if (core.IsGiftCombatExtraDeck)
+        {
+            description = new LocString("card_keywords", "THERMALVORTEX-EXTRA_DECK.description");
         }
         else
         {
@@ -522,7 +573,9 @@ internal static class ExtraDeckTopBarUi
             VirtualPileKind.RewardPool => "THERMALVORTEX_CARDPILE_REWARD_POOL.screenInfo",
             _ => "THERMALVORTEX_CARDPILE_EXTRA_DECK.screenInfo"
         };
-        var info = new LocString("static_hover_tips", key);
+        var info = state.Core?.IsGiftCombatExtraDeck == true
+            ? new LocString("card_keywords", "THERMALVORTEX-EXTRA_DECK.description")
+            : new LocString("static_hover_tips", key);
         if (state.Kind == VirtualPileKind.RewardPool)
             AddRewardPoolCountArgs(info, state.Core);
 
@@ -554,7 +607,8 @@ internal static class ExtraDeckTopBarUi
 
         if (kind == VirtualPileKind.ExtraDeck)
         {
-            foreach (var card in core.OwnedExtraDeckViewCards)
+            var cards = core.IsGiftCombatExtraDeck ? core.RemainingExtraDeckPreviewCards : core.OwnedExtraDeckViewCards;
+            foreach (var card in cards)
                 pile.AddInternal(card, pile.Cards.Count, false);
             return pile;
         }
@@ -582,6 +636,9 @@ internal static class ExtraDeckTopBarUi
         {
             return $"{SelectedMainRewardCount(core)}/{core.CurrentRewardPoolDefinition?.ExtraCardIds.Count ?? 0}";
         }
+
+        if (core.IsGiftCombatExtraDeck)
+            return core.DisplayRemainingExtraDeckCardCount.ToString();
 
         return core.IsCombatExtraDeckPreparedForDisplay
             ? $"{core.DisplayRemainingExtraDeckCardCount}/{core.OwnedExtraDeckCardCount}"
@@ -851,7 +908,7 @@ internal static class ExtraDeckTopBarUi
     {
         try
         {
-            return player?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(player);
         }
         catch
         {
@@ -922,7 +979,8 @@ internal static class ExtraDeckTopBarUi
             VirtualPileButtonState extraDeck)
         {
             _buttons.Clear();
-            _buttons.Add(rewardPool);
+            if (rewardPool is not null)
+                _buttons.Add(rewardPool);
             _buttons.Add(extraDeck);
         }
 

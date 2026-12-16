@@ -1,10 +1,12 @@
+using System.Runtime.CompilerServices;
+using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Assets;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Combat;
-using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Extensions;
@@ -24,6 +26,8 @@ using ThermalVortex.ThermalVortexCode.Patches;
 using ThermalVortex.ThermalVortexCode.Relics;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
+
+internal sealed class AutomaticPlayerChoiceContext : BlockingPlayerChoiceContext;
 
 internal enum CardSelectionOutcome
 {
@@ -45,6 +49,14 @@ internal readonly record struct CardSelectionResult<T>(
 
 internal static class CardSelectionHelper
 {
+    private const int BackChoice = 0;
+    private const int InvalidatedChoice = -1;
+
+    private static readonly ConditionalWeakTable<NSimpleCardSelectScreen, Func<CardModel, bool>> SelectionFilters = new();
+
+    internal static bool CanSelectDisplayedCard(NSimpleCardSelectScreen screen, CardModel card) =>
+        !SelectionFilters.TryGetValue(screen, out var filter) || filter(card);
+
     private const string BackButtonScenePath = "res://scenes/ui/back_button.tscn";
     private static readonly System.Reflection.MethodInfo CompleteSimpleSelectionMethod =
         AccessTools.Method(typeof(NSimpleCardSelectScreen), "CompleteSelection");
@@ -112,10 +124,53 @@ internal static class CardSelectionHelper
             || !TryPrepareChoiceOwners(owner, choices, promptKey))
             return [];
 
+        var snapshot = new ChoiceSnapshot<CardModel>(owner, choices);
+        if (!snapshot.IsActive())
+            return [];
+
         if (IsAutomatedChoiceContext(ctx))
         {
-            var selectionCount = Math.Clamp(automatedSelectionCount ?? min, min, Math.Min(max, choices.Count));
-            return choices.Take(selectionCount).ToList();
+            var selectionCount = Math.Clamp(automatedSelectionCount ?? min, min, Math.Min(max, snapshot.Cards.Count));
+            return snapshot.Cards.Take(selectionCount).ToList();
+        }
+
+        var run = RunManager.Instance;
+        if (run?.NetService?.Type is NetGameType.Host or NetGameType.Client or NetGameType.Replay
+            && run.CardSelectorStack?.GetSelector(owner) is null)
+        {
+            // Mirror FromSimpleGrid's choice-id and action lifecycle. A fixed
+            // selection still pauses and resumes, but has no recorded answer.
+            UndoEndTurnForChoice(owner);
+            var cards = snapshot.Cards;
+            var fixedChoice = cards.Count == 0 || !requireManualConfirmation && cards.Count <= min
+                ? PlayerChoiceResult.FromIndexes(Enumerable.Range(0, cards.Count).ToList())
+                : null;
+            var choice = await SynchronizedPlayerChoice.Request(
+                owner, ctx,
+                async cancellation => PlayerChoiceResult.FromIndexes(await SelectLocalIndexes(
+                    owner, cards, new LocString("cards", promptKey), min, max, false, requireManualConfirmation,
+                    sourceCard, preview, null, snapshot.IsActive, null, cancellation, cancelable)),
+                PlayerChoiceResult.FromIndexes([]), promptKey, fixedChoice);
+
+            // Native SimpleGrid replays use zero-based positions, including 0
+            // for the first card. The Back-enabled screens have a separate codec.
+            List<int> indexes;
+            try
+            {
+                indexes = choice?.AsIndexes();
+            }
+            catch (InvalidOperationException)
+            {
+                return [];
+            }
+
+            if (indexes is null || indexes.Count < min || indexes.Count > max
+                || indexes.Any(index => index < 0 || index >= cards.Count)
+                || indexes.Distinct().Count() != indexes.Count)
+                return [];
+
+            var result = indexes.Select(index => cards[index]).ToArray();
+            return snapshot.IsCurrent(result) ? result : [];
         }
 
         var prefs = new CardSelectorPrefs(new LocString("cards", promptKey), min, max)
@@ -125,8 +180,9 @@ internal static class CardSelectionHelper
             PretendCardsCanBePlayed = true
         };
         using var previewRequest = CardEffectPreviewUi.ForSelection(sourceCard, preview);
-        var selected = await CardSelectCmd.FromSimpleGrid(ctx, choices, owner, prefs);
-        return ResolveSelectedCards(selected, choices);
+        var selected = await CardSelectCmd.FromSimpleGrid(ctx, snapshot.Cards, owner, prefs);
+        var resolved = ResolveSelectedCards(selected, snapshot.Cards);
+        return snapshot.IsCurrent(resolved) ? resolved : [];
     }
 
     internal static Task<CardSelectionResult<T>> ChooseOneWithBack<T>(
@@ -151,7 +207,7 @@ internal static class CardSelectionHelper
             sourceCard: sourceCard,
             preview: preview);
 
-    internal static async Task<CardSelectionResult<T>> ChooseManyWithBack<T>(
+    internal static Task<CardSelectionResult<T>> ChooseManyWithBack<T>(
         PlayerChoiceContext ctx,
         Player owner,
         IReadOnlyList<T> choices,
@@ -162,91 +218,155 @@ internal static class CardSelectionHelper
         int? automatedSelectionCount = null,
         bool requireManualConfirmation = true,
         CardModel sourceCard = null,
-        CardEffectSelectionPreview preview = null)
+        CardEffectSelectionPreview preview = null,
+        Func<CardModel, bool> canSelect = null,
+        (CardModel Card, string PromptKey)? fixedPayment = null)
+        where T : CardModel =>
+        ChooseManyWithBack(ctx, owner, choices, new LocString("cards", promptKey), min, max,
+            allowBack, automatedSelectionCount, requireManualConfirmation, sourceCard, preview, canSelect,
+            allowBackForFixedChoice: false, fixedPayment: fixedPayment);
+
+    internal static Task<CardSelectionResult<T>> ChooseManyWithBack<T>(
+        PlayerChoiceContext ctx,
+        Player owner,
+        IReadOnlyList<T> choices,
+        LocString prompt,
+        int min,
+        int max,
+        bool allowBack,
+        int? automatedSelectionCount = null,
+        bool requireManualConfirmation = true,
+        CardModel sourceCard = null,
+        CardEffectSelectionPreview preview = null,
+        Func<CardModel, bool> canSelect = null)
+        where T : CardModel =>
+        ChooseManyWithBack(ctx, owner, choices, prompt, min, max,
+            allowBack, automatedSelectionCount, requireManualConfirmation, sourceCard, preview, canSelect,
+            allowBackForFixedChoice: true);
+
+    private static async Task<CardSelectionResult<T>> ChooseManyWithBack<T>(
+        PlayerChoiceContext ctx,
+        Player owner,
+        IReadOnlyList<T> choices,
+        LocString prompt,
+        int min,
+        int max,
+        bool allowBack,
+        int? automatedSelectionCount,
+        bool requireManualConfirmation,
+        CardModel sourceCard,
+        CardEffectSelectionPreview preview,
+        Func<CardModel, bool> canSelect,
+        bool allowBackForFixedChoice,
+        (CardModel Card, string PromptKey)? fixedPayment = null)
         where T : CardModel
     {
         if (!IsValidChoiceRequest(ctx, owner, choices, min, max)
-            || !TryPrepareChoiceOwners(owner, choices, promptKey))
+            || !TryPrepareChoiceOwners(owner, choices, prompt.LocEntryKey))
             return Invalidated<T>();
 
-        if (CombatManager.Instance?.IsEnding == true)
+        var snapshot = new ChoiceSnapshot<T>(owner, choices);
+        if (!snapshot.IsActive())
             return Invalidated<T>();
+        choices = snapshot.Cards;
 
-        if (min == 0 && (max == 0 || choices.Count == 0))
+        if (min == 0 && (choices.Count == 0 || canSelect is null && max == 0))
             return Confirmed<T>([], wasPresented: false);
 
-        // A mandatory choice with one candidate is fixed rather than a step the
-        // player can revisit. Keep the same automatic behavior as SimpleGrid.
-        if (min == 1 && max == 1 && choices.Count == 1)
-            return Confirmed<T>([choices[0]], wasPresented: false);
-
-        if (!requireManualConfirmation && choices.Count == min)
+        // Existing card choices recorded in replays skip fixed steps. A potion
+        // may still need a Back button on its last remaining choice.
+        if (canSelect is null && !(allowBack && allowBackForFixedChoice) && choices.Count == min
+            && (min == 1 && max == 1 || !requireManualConfirmation))
             return Confirmed(choices.ToList(), wasPresented: false);
+
+        var eligible = canSelect is null ? choices : choices.Where(card => canSelect(card)).ToList();
+        if (eligible.Count < min)
+            return Invalidated<T>();
 
         if (IsAutomatedChoiceContext(ctx))
         {
-            var upperBound = Math.Min(max, choices.Count);
+            var upperBound = Math.Min(max, eligible.Count);
             var selectionCount = Math.Clamp(automatedSelectionCount ?? min, min, upperBound);
-            return Confirmed(choices.Take(selectionCount).ToList(), wasPresented: false);
+            return Confirmed(eligible.Take(selectionCount).ToList(), wasPresented: false);
         }
 
         var runManager = RunManager.Instance;
         if (runManager?.CardSelectorStack?.GetSelector(owner) is { } selector)
         {
-            var selected = await selector.GetSelectedCards(choices, min, max);
-            return TryResolveSelection(selected, choices, min, max, out var resolved)
+            var selected = max == 0 ? [] : await selector.GetSelectedCards(eligible, min, max);
+            return TryResolveSelection(selected, eligible, min, max, out var resolved)
+                && snapshot.IsCurrent(resolved, canSelect)
                 ? Confirmed(resolved, wasPresented: false)
                 : Invalidated<T>();
         }
 
-        var synchronizer = runManager?.PlayerChoiceSynchronizer;
-        if (synchronizer is null)
-            return Invalidated<T>();
+        UndoEndTurnForChoice(owner);
+        var operands = new ChoiceOperands<T>(owner, choices);
 
-        var choiceId = synchronizer.ReserveChoiceId(owner);
-        var choiceBegun = false;
+        // A one-of-one payment has never had its own choice ID. Confirm it
+        // locally and synchronize only the final optional card (or skip).
+        async Task<PlayerChoiceResult> SelectLocally(CancellationToken cancellation)
+        {
+            var automated = runManager?.CardSelectorStack?.LocalSelector is not null;
+            while (!cancellation.IsCancellationRequested)
+            {
+                var indexes = await SelectLocalIndexes(
+                    owner, choices, prompt, min, max, allowBack, requireManualConfirmation,
+                    sourceCard, preview, canSelect, snapshot.IsActive, operands, cancellation);
+                if (automated || fixedPayment is not { } cost || indexes.Count != 2)
+                    return PlayerChoiceResult.FromIndexes(indexes);
+
+                var selected = operands.Resolve(indexes[0], indexes[1]);
+                bool StillAvailable() => !cancellation.IsCancellationRequested
+                    && selected is not null && snapshot.IsCurrent([selected], canSelect);
+
+                // Native selection completes before its overlay is removed.
+                await Task.Yield();
+                if (!StillAvailable())
+                    break;
+
+                CardModel[] payment = [cost.Card];
+                var confirmation = await SelectLocalIndexes(
+                    owner, payment, new LocString("cards", cost.PromptKey), 0, 1,
+                    allowBack: true, requireManualConfirmation: true, sourceCard: null,
+                    preview: null, canSelect: null, isChoiceActive: StillAvailable,
+                    operands: new ChoiceOperands<CardModel>(owner, payment), cancellation: cancellation);
+                if (confirmation is [BackChoice])
+                {
+                    await Task.Yield();
+                    continue;
+                }
+
+                if (confirmation.Count == 0)
+                    return PlayerChoiceResult.FromIndexes([]);
+                if (confirmation.Count == 2 && StillAvailable())
+                    return PlayerChoiceResult.FromIndexes(indexes);
+                break;
+            }
+
+            return PlayerChoiceResult.FromIndexes([InvalidatedChoice]);
+        }
+
+        var choice = await SynchronizedPlayerChoice.Request(
+            owner,
+            ctx,
+            SelectLocally,
+            PlayerChoiceResult.FromIndexes([InvalidatedChoice]),
+            prompt.LocEntryKey);
+
+        List<int> taggedIndexes;
         try
         {
-            await ctx.SignalPlayerChoiceBegun(owner, PlayerChoiceOptions.None);
-            choiceBegun = true;
-
-            List<int> taggedIndexes;
-            if (ShouldSelectLocally(owner, runManager))
-            {
-                taggedIndexes = await SelectLocalTaggedIndexes(
-                    choices,
-                    promptKey,
-                    min,
-                    max,
-                    allowBack,
-                    requireManualConfirmation,
-                    sourceCard,
-                    preview);
-                synchronizer.SyncLocalChoice(
-                    owner,
-                    choiceId,
-                    PlayerChoiceResult.FromIndexes(taggedIndexes));
-            }
-            else
-            {
-                var remoteChoice = await synchronizer.WaitForRemoteChoice(owner, choiceId);
-                try
-                {
-                    taggedIndexes = remoteChoice?.AsIndexes();
-                }
-                catch (InvalidOperationException)
-                {
-                    taggedIndexes = null;
-                }
-            }
-
-            return DecodeTaggedIndexes(taggedIndexes, choices, min, max, allowBack);
+            taggedIndexes = choice?.AsIndexes();
         }
-        finally
+        catch (InvalidOperationException)
         {
-            if (choiceBegun)
-                await ctx.SignalPlayerChoiceEnded();
+            return Invalidated<T>(wasPresented: true);
         }
+
+        var legacyReplayChoices = runManager?.NetService?.Type == NetGameType.Replay ? choices : null;
+        var result = DecodeTaggedIndexes(taggedIndexes, operands, min, max, allowBack, legacyReplayChoices);
+        return snapshot.IsCurrent(result.Selection, canSelect) ? result : Invalidated<T>(wasPresented: true);
     }
 
     internal static IReadOnlyList<CardModel> DrawPileCards(Player owner) =>
@@ -388,6 +508,9 @@ internal static class CardSelectionHelper
     internal static IReadOnlyList<CardModel> DiscardPileMonsters(Player owner) =>
         DiscardPileCards(owner).Where(MonsterFieldService.IsFieldMonster).ToList();
 
+    internal static IReadOnlyList<CardModel> ExhaustPileCyberMonsters(Player owner) =>
+        ExhaustPileCards(owner).Where(CyberSeries.IsCyberMonster).ToList();
+
     internal static IReadOnlyList<CardModel> DiscardPileCyberMonsters(Player owner) =>
         DiscardPileCards(owner).Where(CyberSeries.IsCyberMonster).ToList();
 
@@ -413,68 +536,124 @@ internal static class CardSelectionHelper
         return resolved;
     }
 
-    private static async Task<List<int>> SelectLocalTaggedIndexes<T>(
+    private static async Task<List<int>> SelectLocalIndexes<T>(
+        Player owner,
         IReadOnlyList<T> choices,
-        string promptKey,
+        LocString prompt,
         int min,
         int max,
         bool allowBack,
         bool requireManualConfirmation,
         CardModel sourceCard,
-        CardEffectSelectionPreview preview)
+        CardEffectSelectionPreview preview,
+        Func<CardModel, bool> canSelect,
+        Func<bool> isChoiceActive,
+        ChoiceOperands<T> operands,
+        CancellationToken cancellation,
+        bool cancelable = false)
         where T : CardModel
     {
-        var prefs = new CardSelectorPrefs(new LocString("cards", promptKey), min, max)
+        var prefs = new CardSelectorPrefs(prompt, min, max)
         {
-            Cancelable = false,
+            Cancelable = cancelable,
             RequireManualConfirmation = requireManualConfirmation,
             PretendCardsCanBePlayed = true
         };
-        using var previewRequest = CardEffectPreviewUi.ForSelection(sourceCard, preview);
-        var screen = NSimpleCardSelectScreen.Create(choices.Cast<CardModel>().ToList(), prefs);
+        NSimpleCardSelectScreen screen = null;
+        NOverlayStack overlays = null;
+        Task<IEnumerable<CardModel>> selection = null;
         var backRequested = false;
+        var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var creature = owner.Creature;
+        void OwnerDied(Creature _) => interrupted.TrySetResult();
 
-        if (allowBack)
-        {
-            AttachBackButton(screen, () =>
-            {
-                if (backRequested)
-                    return;
-
-                backRequested = true;
-                try
-                {
-                    CompleteSimpleSelectionMethod.Invoke(screen, null);
-                }
-                catch
-                {
-                    NOverlayStack.Instance?.Remove(screen);
-                }
-            });
-        }
-
-        NPlayerHand.Instance?.CancelAllCardPlay();
-        NOverlayStack.Instance.Push(screen);
-
-        IEnumerable<CardModel> selected;
+        creature.Died += OwnerDied;
         try
         {
-            selected = await screen.CardsSelected();
+            if (!isChoiceActive())
+                return [InvalidatedChoice];
+
+            var localSelector = RunManager.Instance?.CardSelectorStack?.LocalSelector;
+            IEnumerable<CardModel> selected;
+            if (localSelector is not null)
+            {
+                var eligible = canSelect is null ? choices : choices.Where(card => canSelect(card)).ToList();
+                selected = await localSelector.GetSelectedCards(eligible, min, max).WaitAsync(cancellation);
+            }
+            else
+            {
+                using var previewRequest = CardEffectPreviewUi.ForSelection(sourceCard, preview);
+                overlays = NOverlayStack.Instance;
+                if (!GodotObject.IsInstanceValid(overlays) || !overlays.IsInsideTree())
+                    return [InvalidatedChoice];
+                screen = NSimpleCardSelectScreen.Create(choices.Cast<CardModel>().ToList(), prefs);
+                if (canSelect is not null)
+                    SelectionFilters.Add(screen, canSelect);
+
+                if (allowBack)
+                {
+                    AttachBackButton(screen, () =>
+                    {
+                        if (backRequested)
+                            return;
+
+                        backRequested = true;
+                        try
+                        {
+                            CompleteSimpleSelectionMethod.Invoke(screen, null);
+                        }
+                        catch (Exception exception)
+                        {
+                            MainFile.Logger.Info($"Card selection Back failed prompt={prompt.LocEntryKey}: {exception.Message}");
+                            interrupted.TrySetResult();
+                        }
+                    });
+                }
+
+                NPlayerHand.Instance?.CancelAllCardPlay();
+                overlays.Push(screen);
+                selection = screen.CardsSelected();
+                if (await Task.WhenAny(selection, interrupted.Task).WaitAsync(cancellation) != selection)
+                    return backRequested ? [BackChoice] : [InvalidatedChoice];
+                selected = await selection;
+            }
+
+            if (backRequested)
+                return [BackChoice];
+            if (!TryResolveSelection(selected, choices, min, max, out var resolved))
+                return [InvalidatedChoice];
+            return operands is null
+                ? resolved.Select(card => FindReferenceIndex(choices, card)).ToList()
+                : operands.Encode(resolved);
         }
         catch (OperationCanceledException)
         {
-            return backRequested ? [0] : [choices.Count + 1];
+            return backRequested ? [BackChoice] : [InvalidatedChoice];
         }
-
-        if (backRequested)
-            return [0];
-
-        if (!TryResolveSelection(selected, choices, min, max, out var resolved))
-            return [choices.Count + 1];
-
-        return resolved
-            .Select(card => FindReferenceIndex(choices, card) + 1)
-            .ToList();
+        catch (Exception exception)
+        {
+            MainFile.Logger.Info($"Card selection unavailable prompt={prompt.LocEntryKey}: {exception.Message}");
+            return [InvalidatedChoice];
+        }
+        finally
+        {
+            creature.Died -= OwnerDied;
+            try
+            {
+                // Native completion removes its overlay after completing the task.
+                if (selection?.IsCompleted != true && GodotObject.IsInstanceValid(screen) && !screen.IsQueuedForDeletion())
+                {
+                    if (GodotObject.IsInstanceValid(overlays) && ReferenceEquals(screen.GetParent(), overlays))
+                        overlays.Remove(screen);
+                    else if (screen.GetParent() is null)
+                        screen.QueueFree();
+                }
+            }
+            catch (Exception exception)
+            {
+                MainFile.Logger.Info($"Card selection cleanup failed prompt={prompt.LocEntryKey}: {exception.Message}");
+            }
+        }
     }
 
     private static NBackButton AttachBackButton(
@@ -496,10 +675,11 @@ internal static class CardSelectionHelper
 
     private static CardSelectionResult<T> DecodeTaggedIndexes<T>(
         IReadOnlyList<int> taggedIndexes,
-        IReadOnlyList<T> choices,
+        ChoiceOperands<T> operands,
         int min,
         int max,
-        bool allowBack)
+        bool allowBack,
+        IReadOnlyList<T> legacyReplayChoices)
         where T : CardModel
     {
         if (taggedIndexes is null)
@@ -512,29 +692,37 @@ internal static class CardSelectionHelper
                 : Invalidated<T>(wasPresented: true);
         }
 
-        if (taggedIndexes.Count == 1 && taggedIndexes[0] == 0)
+        if (taggedIndexes.Count == 1 && taggedIndexes[0] == BackChoice)
         {
             return allowBack
                 ? Back<T>()
                 : Invalidated<T>(wasPresented: true);
         }
 
-        if (taggedIndexes.Count < min || taggedIndexes.Count > max)
+        // Pre-1.3 replays recorded positive, one-based candidate positions.
+        if (legacyReplayChoices is not null && taggedIndexes.All(index => index > 0))
+        {
+            if (taggedIndexes.Any(index => index > legacyReplayChoices.Count))
+                return Invalidated<T>(wasPresented: true);
+            var legacySelection = taggedIndexes.Select(index => legacyReplayChoices[index - 1]);
+            return TryResolveSelection(legacySelection, legacyReplayChoices, min, max, out var resolved)
+                ? Confirmed(resolved, wasPresented: true)
+                : Invalidated<T>(wasPresented: true);
+        }
+
+        var selectionCount = taggedIndexes.Count / 2;
+        if (taggedIndexes.Count % 2 != 0 || selectionCount < min || selectionCount > max)
             return Invalidated<T>(wasPresented: true);
 
-        var selected = new List<T>(taggedIndexes.Count);
-        var seenIndexes = new HashSet<int>();
-        foreach (var taggedIndex in taggedIndexes)
+        var selected = new List<T>(selectionCount);
+        var seen = new HashSet<T>(ReferenceEqualityComparer.Instance);
+        for (var index = 0; index < taggedIndexes.Count; index += 2)
         {
-            var index = taggedIndex - 1;
-            if (taggedIndex <= 0
-                || index >= choices.Count
-                || !seenIndexes.Add(index))
-            {
+            var card = operands.Resolve(taggedIndexes[index], taggedIndexes[index + 1]);
+            if (card is null || !seen.Add(card))
                 return Invalidated<T>(wasPresented: true);
-            }
 
-            selected.Add(choices[index]);
+            selected.Add(card);
         }
 
         return Confirmed(selected, wasPresented: true);
@@ -586,7 +774,7 @@ internal static class CardSelectionHelper
         int max)
         where T : CardModel =>
         ctx is not null
-        && owner is not null
+        && owner?.Creature is { IsAlive: true }
         && choices is not null
         && min >= 0
         && max >= min
@@ -622,9 +810,15 @@ internal static class CardSelectionHelper
         return true;
     }
 
-    private static bool ShouldSelectLocally(Player owner, RunManager runManager) =>
-        LocalContext.IsMe(owner)
-        && runManager?.NetService?.Type != NetGameType.Replay;
+    internal static void UndoEndTurnForChoice(Player owner)
+    {
+        var manager = CombatManager.Instance;
+        if (owner.Creature.CombatState?.CurrentSide == CombatSide.Player
+            && manager?.IsPlayerReadyToEndTurn(owner) == true)
+        {
+            manager.TryUndoReadyToEndTurn(owner);
+        }
+    }
 
     private static CardSelectionResult<T> Confirmed<T>(
         IReadOnlyList<T> selection,
@@ -641,5 +835,90 @@ internal static class CardSelectionHelper
         new(CardSelectionOutcome.Invalidated, [], wasPresented);
 
     internal static bool IsAutomatedChoiceContext(PlayerChoiceContext ctx) =>
-        ctx?.GetType().Name == "BlockingPlayerChoiceContext";
+        ctx is AutomaticPlayerChoiceContext;
+
+    private sealed class ChoiceOperands<T> where T : CardModel
+    {
+        private const int CombatCard = -2;
+        private const int DisplayCard = -3;
+        private readonly Dictionary<T, (int Kind, int Value)> _encoded = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<int, T> _combatCards = [];
+        private readonly List<T> _displayCards = [];
+
+        internal ChoiceOperands(Player owner, IReadOnlyList<T> choices)
+        {
+            foreach (var choice in choices)
+            {
+                if (_encoded.ContainsKey(choice))
+                    continue;
+
+                if (owner.Creature.CombatState is not null && NetCombatCardDb.Instance.TryGetCardId(choice, out var id))
+                {
+                    var value = unchecked((int)id);
+                    _combatCards.Add(value, choice);
+                    _encoded.Add(choice, (CombatCard, value));
+                }
+                else
+                {
+                    // Display proxies have no native identity. Their ordinal is local to the display-only list.
+                    _encoded.Add(choice, (DisplayCard, _displayCards.Count));
+                    _displayCards.Add(choice);
+                }
+            }
+        }
+
+        internal List<int> Encode(IReadOnlyList<T> selected)
+        {
+            var result = new List<int>(selected.Count * 2);
+            foreach (var card in selected)
+            {
+                var (kind, value) = _encoded[card];
+                result.Add(kind);
+                result.Add(value);
+            }
+            return result;
+        }
+
+        internal T Resolve(int kind, int value) => kind switch
+        {
+            CombatCard => _combatCards.GetValueOrDefault(value),
+            DisplayCard when value >= 0 && value < _displayCards.Count => _displayCards[value],
+            _ => null
+        };
+    }
+
+    private sealed class ChoiceSnapshot<T>(Player owner, IReadOnlyList<T> choices) where T : CardModel
+    {
+        private readonly ICombatState _combat = owner.Creature.CombatState;
+        private readonly PlayerCombatState _playerCombat = owner.PlayerCombatState;
+        private readonly Player[] _owners = choices.Select(card => card.Owner).ToArray();
+        private readonly CardPile[] _piles = choices.Select(card => card.Pile).ToArray();
+        private readonly Func<bool>[] _fieldIncarnations = choices.Select(card => MonsterFieldService.IsOnField(card)
+            ? MonsterFieldHealthService.CaptureFieldIncarnation(card) : null).ToArray();
+
+        internal IReadOnlyList<T> Cards { get; } = choices.ToArray();
+
+        internal bool IsActive() => owner.Creature.IsAlive
+            && ReferenceEquals(owner.Creature.CombatState, _combat)
+            && ReferenceEquals(owner.PlayerCombatState, _playerCombat)
+            && (_combat is null || CombatManager.Instance?.IsOverOrEnding != true);
+
+        internal bool IsCurrent(IReadOnlyList<T> selected, Func<CardModel, bool> canSelect = null)
+        {
+            if (!IsActive())
+                return false;
+
+            foreach (var card in selected)
+            {
+                var index = FindReferenceIndex(Cards, card);
+                if (index < 0 || card.HasBeenRemovedFromState || !ReferenceEquals(card.Owner, _owners[index])
+                    || !ReferenceEquals(card.Pile, _piles[index])
+                    || _fieldIncarnations[index]?.Invoke() == false
+                    || (canSelect is not null && !canSelect(card)))
+                    return false;
+            }
+
+            return true;
+        }
+    }
 }

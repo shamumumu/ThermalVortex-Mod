@@ -1,7 +1,5 @@
 using BaseLib.Utils;
 using MegaCrit.Sts2.Core.Commands;
-using MegaCrit.Sts2.Core.Combat;
-using MegaCrit.Sts2.Core.Combat.History.Entries;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
@@ -18,7 +16,7 @@ public class GoldSarcophagus : MainDeckCard
     public override string PortraitPath => "gold_sarcophagus.png".CardImagePath();
     public override string BetaPortraitPath => "gold_sarcophagus.png".CardImagePath();
 
-    public GoldSarcophagus() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
+    public GoldSarcophagus() : base(0, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
         WithKeyword(CardKeyword.Exhaust, UpgradeType.Remove);
         WithExplanations(NativeKeywordExplanation(CardKeyword.Exhaust));
@@ -45,18 +43,10 @@ public class GoldSarcophagus : MainDeckCard
             || !CardSelectionHelper.IsCurrentPileCard(owner, selected, PileType.Draw))
             return;
 
-        var history = CombatManager.Instance.History;
-        var historyCount = history.Entries.Count();
-        await CardCmd.Exhaust(ctx, selected, false, false);
-        // Exhaust callbacks can move the original card again. Only this
-        // exhaust event, not the card's final pile, authorizes its return.
-        if (!isCombatValid()
-            || !history.Entries.Skip(historyCount)
-                .OfType<CardExhaustedEntry>()
-                .Any(entry => ReferenceEquals(entry.Card, selected)))
-        {
+        if (!await ExhaustPayment.TryExhaust(ctx, owner, selected, PileType.Draw)
+            || !isCombatValid() || selected.HasBeenRemovedFromState
+            || !ReferenceEquals(selected.Owner, owner))
             return;
-        }
 
         var returnPower = (GoldSarcophagusReturnPower)ModelDb.Power<GoldSarcophagusReturnPower>().ToMutable(0);
         // Bind before application so the independent icon has its card name

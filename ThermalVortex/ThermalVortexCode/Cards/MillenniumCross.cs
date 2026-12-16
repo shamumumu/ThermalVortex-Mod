@@ -25,7 +25,6 @@ public class MillenniumCross : MainDeckCard, IMillenniumCard
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_MONSTER"),
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_POWER"),
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_COUNT"),
-            KeywordExplanation("THERMALVORTEX-MILLENNIUM_CROSS_RULE"),
             CardPreviewExplanation<PhantomSummoningGodExodia>());
     }
 
@@ -79,6 +78,7 @@ public class PhantomSummoningGodExodia : MonsterCard
     public override string BetaPortraitPath => "phantom_summoning_god_exodia.png".CardImagePath();
     public override int MonsterMaxHp => BaseMaxHp;
     public int? MillenniumCrossCount { get; set; }
+
     private bool MillenniumCrossDamageResolved { get; set; }
 
     public PhantomSummoningGodExodia() : base(0, CardType.Skill, CardRarity.Token, TargetType.AllEnemies)
@@ -91,22 +91,30 @@ public class PhantomSummoningGodExodia : MonsterCard
             ValueProp.Unpowered);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
-            KeywordExplanation("THERMALVORTEX-MILLENNIUM_COUNT"),
-            KeywordExplanation("THERMALVORTEX-MILLENNIUM_CROSS_RULE"));
+            KeywordExplanation("THERMALVORTEX-MILLENNIUM_COUNT"));
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
         TcgMonsterCutinVfx.StartPreload(this);
-        await ResolveMonsterSummon(play);
-        var host = ChaosPhantomCopyService.ResolveEffectHost(this);
+        if (await ResolveMonsterSummonAndGetEffectSource(play) is not PhantomSummoningGodExodia source)
+            return;
+
+        var host = ChaosPhantomCopyService.ResolveEffectHost(source);
         if (!MonsterFieldService.CanPlaceOnField(host))
         {
             MonsterFieldService.UnmarkPending(host);
             return;
         }
-        await TcgMonsterCutinVfx.PlaySummonAsync(this, play);
-        await ResolveMillenniumCrossDamage(ctx);
+        await TcgMonsterCutinVfx.PlaySummonAsync(source, play);
+        await source.ResolveMillenniumCrossDamage(ctx);
+    }
+
+    protected override void DeepCloneFields()
+    {
+        base.DeepCloneFields();
+        // Preserve the locked count, but the new physical copy has not fired.
+        ResetExecutionForCompleteCopy();
     }
 
     internal void ResetExecutionForCompleteCopy() => MillenniumCrossDamageResolved = false;

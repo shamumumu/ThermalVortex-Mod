@@ -5,6 +5,8 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Runs;
 using System.Runtime.CompilerServices;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
@@ -20,25 +22,17 @@ public class ExodiaTorso : SealedMillenniumPieceCard
     public override string PortraitPath => "exodia_torso.png".CardImagePath();
     public override string BetaPortraitPath => "exodia_torso.png".CardImagePath();
     public override int MonsterMaxHp => BaseMaxHp;
-    public override MillenniumPieceSummonEffectKind SummonEffectKind => MillenniumPieceSummonEffectKind.Heal;
+    public override MillenniumPieceSummonEffectKind SummonEffectKind => MillenniumPieceSummonEffectKind.Retain;
 
-    public ExodiaTorso() : base(0, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
+    public ExodiaTorso() : base(0, CardType.Power, CardRarity.Uncommon, TargetType.Self)
     {
         WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
+            KeywordExplanation("THERMALVORTEX-MILLENNIUM_CARD"),
             KeywordExplanation("THERMALVORTEX-SEALED_MILLENNIUM_PIECE"),
             KeywordExplanation("THERMALVORTEX-MILLENNIUM_UNIQUE_HAND"),
             NativeKeywordExplanation(CardKeyword.Retain));
-    }
-
-    public override Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
-    {
-        var destinationPileType = card?.Pile?.Type;
-        if (destinationPileType is not null)
-            QueueVictoryCheck(card, destinationPileType.Value);
-
-        return Task.CompletedTask;
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
@@ -77,28 +71,18 @@ public class ExodiaTorso : SealedMillenniumPieceCard
         return distinctPieces == 5;
     }
 
-    internal static async Task TryResolveVictoryForPileChange(CardModel card, PileType pileType)
-    {
-        if (!CanAffectVictory(card, pileType))
-            return;
-
-        var owner = card.Owner;
-        if (owner?.Creature is null)
-            return;
-
-        await TryResolveVictory(owner);
-    }
-
-    internal static void QueueVictoryCheck(CardModel card, PileType pileType)
-    {
-        _ = TryResolveVictoryForPileChange(card, pileType);
-    }
+    // Keep the draw or generation action waiting until victory is resolved.
+    internal static Task TryResolveVictoryForCurrentPile(CardModel card) =>
+        card?.Pile?.Type == PileType.Hand && MillenniumSeries.IsSealedPiece(card)
+            ? TryResolveVictory(card.Owner)
+            : Task.CompletedTask;
 
     internal static async Task TryResolveVictory(Player owner)
     {
         var manager = CombatManager.Instance;
         var combatState = owner?.Creature?.CombatState;
         if (combatState is null
+            || IsVictoryDeferred(owner)
             || manager is null
             || !manager.IsInProgress
             || manager.IsOverOrEnding
@@ -114,17 +98,17 @@ public class ExodiaTorso : SealedMillenniumPieceCard
         if (Interlocked.CompareExchange(ref state.Resolving, 1, 0) != 0)
             return;
 
-        await ThermalVortexCombatVfx.PlaySafeAsync(
-            nameof(ExodiaTorsoVfx),
-            () => ExodiaTorsoVfx.PlayAsync(owner.Creature));
+        if (RunManager.Instance?.NetService?.Type == NetGameType.Singleplayer)
+        {
+            await ThermalVortexCombatVfx.PlaySafeAsync(
+                nameof(ExodiaTorsoVfx),
+                () => ExodiaTorsoVfx.PlayAsync(owner.Creature));
+        }
         if (!ReferenceEquals(owner?.Creature?.CombatState, combatState))
             return;
 
         await WinCombat(owner);
     }
-
-    private static bool CanAffectVictory(CardModel card, PileType pileType) =>
-        pileType == PileType.Hand && MillenniumSeries.IsSealedPiece(card);
 
     private static async Task WinCombat(Player owner)
     {
@@ -143,6 +127,30 @@ public class ExodiaTorso : SealedMillenniumPieceCard
     }
 
     private static readonly ConditionalWeakTable<CombatState, VictoryState> VictoryStates = new();
+    private static readonly AsyncLocal<VictoryDeferral> DeferredVictories = new();
+
+    internal static IDisposable DeferVictory(Player owner)
+    {
+        var scope = new VictoryDeferral(owner, DeferredVictories.Value);
+        DeferredVictories.Value = scope;
+        return scope;
+    }
+
+    private static bool IsVictoryDeferred(Player owner)
+    {
+        for (var scope = DeferredVictories.Value; scope is not null; scope = scope.Previous)
+        {
+            if (ReferenceEquals(scope.Owner, owner))
+                return true;
+        }
+
+        return false;
+    }
+
+    private sealed record VictoryDeferral(Player Owner, VictoryDeferral Previous) : IDisposable
+    {
+        public void Dispose() => DeferredVictories.Value = Previous;
+    }
 
     private sealed class VictoryState
     {

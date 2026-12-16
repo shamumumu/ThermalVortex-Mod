@@ -3,7 +3,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using ThermalVortex.ThermalVortexCode.MonsterField;
-using ThermalVortex.ThermalVortexCode.Powers;
+using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
@@ -18,15 +18,8 @@ public abstract class PoleMonsterCard(int cost, CardType type, CardRarity rarity
         PlayerChoiceContext ctx,
         CardPlay play)
     {
-        await ResolveSummonAndGetLinkedMonster(ctx, play);
-    }
-
-    private protected async Task<CardModel> ResolveSummonAndGetLinkedMonster(
-        PlayerChoiceContext ctx,
-        CardPlay play)
-    {
-        await ResolveMonsterSummon(play);
-        return await ResolveLinkedSummon(ctx);
+        if (await ResolveMonsterSummonAndGetEffectSource(play) is PoleMonsterCard source)
+            await MonsterSummonEffects.ResolvePoleLink(ctx, play, source, () => source.ResolveLinkedSummon(ctx));
     }
 
     protected async Task<CardModel> ResolveLinkedSummon(PlayerChoiceContext ctx)
@@ -39,15 +32,11 @@ public abstract class PoleMonsterCard(int cost, CardType type, CardRarity rarity
 
     protected async Task<PoleMonsterCard> ChooseLinkedSummonCandidate(PlayerChoiceContext ctx)
     {
-        var rules = Owner.Creature.GetPower<SummonRulesPower>();
-        if (rules is null)
-            return null;
-
         var candidates = CardPile.GetCards(Owner, PileType.Hand, PileType.Draw)
             .OfType<PoleMonsterCard>()
             .Where(card => card != this)
             .Where(CanSummonLinkedCandidate)
-            .Where(rules.CanSummon)
+            .Where(MonsterFieldService.CanPlaceOnField)
             .Where(card => EffectTargeting.CanPlayImmediately(Owner, card))
             .OrderByDescending(card => card is ExternalCombustion or Electrode)
             .ThenBy(card => card.Pile?.Type == PileType.Hand ? 0 : 1)
@@ -62,7 +51,9 @@ public abstract class PoleMonsterCard(int cost, CardType type, CardRarity rarity
     {
         // The linked card is a new play and gets its own mandatory target. The
         // outer card's target must not silently become the linked attack target.
-        await EffectTargeting.PlayImmediately(ctx, Owner, cardToSummon);
+        if (!await EffectTargeting.PlayLinkedCard(ctx, Owner, cardToSummon))
+            return null;
+        DuelFieldMotionVfx.Linked(this, cardToSummon);
 
         return MonsterFieldService.IsOnField(cardToSummon) ? cardToSummon : null;
     }

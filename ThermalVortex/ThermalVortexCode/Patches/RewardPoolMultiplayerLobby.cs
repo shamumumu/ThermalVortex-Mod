@@ -83,10 +83,8 @@ internal sealed class RewardPoolSharedDraftEnvelope
 /// </summary>
 internal sealed class RewardPoolMultiplayerLobby : IDisposable
 {
-    private const int ProtocolVersion = 1;
+    private const int ProtocolVersion = 2;
     private static RewardPoolMultiplayerLobby _current;
-    private static Dictionary<ulong, RewardPoolDefinition> _launchDefinitions;
-    private static string _launchSessionId;
     private static readonly AsyncLocal<SharedLaunchContext> LaunchContext = new();
     [ThreadStatic] private static ulong? _transportSender;
     private static readonly JsonSerializerOptions JsonOptions = new() { MaxDepth = 32 };
@@ -103,6 +101,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
     private readonly HashSet<ulong> _reconnecting = [];
     private readonly string _catalogFingerprint;
     private RewardPoolSharedDraftSession _session;
+    private IReadOnlyDictionary<ulong, RewardPoolDefinition> _finalDefinitions;
+    private SharedLaunchContext _committedLaunch;
     private RewardPoolMultiplayerScreen _view;
     private long _ownSequence;
     private long _broadcastSequence;
@@ -113,7 +113,6 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
     private bool _registered;
     private bool _disposed;
     private bool _remoteCanEmbark;
-    private bool _launchApplied;
     private string _error = string.Empty;
 
     private RewardPoolMultiplayerLobby(NCharacterSelectScreen screen)
@@ -157,7 +156,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
     internal bool CanConfirm => _session is not null && AllPresent()
         && !IsAwaitingResponse && string.IsNullOrEmpty(_session.GetValidation(LocalId));
     internal string Validation => _session?.GetValidation(LocalId) ?? string.Empty;
-    internal bool ReadyToEmbark => _launchApplied || (_session?.State.Phase == RewardPoolSharedDraftPhase.Finalized
+    internal bool ReadyToEmbark => _committedLaunch?.Definitions is not null
+        || (_finalDefinitions is not null && _session?.State.Phase == RewardPoolSharedDraftPhase.Finalized
         && AllPresent() && (IsHost ? _session.State.ParticipantIds.All(_finalAcks.Contains) : _remoteCanEmbark));
     internal int MainCount(ulong player) => (_session?.GetSelectedMainIds(player).Count ?? 0) + 5;
     internal string PlayerName(ulong player)
@@ -189,7 +189,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
 
     internal static void Tick(NCharacterSelectScreen screen, double delta)
     {
-        if (_current is not { } current || !ReferenceEquals(current._screen, screen) || current._disposed)
+        if (_current is not { } current || !ReferenceEquals(current._screen, screen)
+            || current._disposed || current._committedLaunch is not null)
             return;
         current._refreshDelay -= delta;
         if (current._refreshDelay > 0)
@@ -209,11 +210,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
     {
         if (_current is not { } current || !ReferenceEquals(current._screen, screen))
             return;
-        if (!starting && !current._launchApplied)
-        {
+        if (!starting && current._committedLaunch is null)
             current.Cancel();
-            ClearPendingLaunch();
-        }
         current.Dispose();
         _current = null;
     }
@@ -225,11 +223,11 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         current.RefreshPresence();
         if (current.ReadyToEmbark)
         {
-            current.StageLaunch();
             current._view.Hide();
             return true;
         }
-        current._error = "sharedDraftWaiting";
+        if (current._session is not null)
+            current._error = "sharedDraftWaiting";
         current._view.Show();
         return false;
     }
@@ -239,7 +237,7 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         if (_current is not { } current || !ReferenceEquals(current._lobby, lobby) || current._session is null)
             return true;
         current.RefreshPresence();
-        return current._session is null || current.ReadyToEmbark;
+        return current.ReadyToEmbark;
     }
 
     internal static bool HasOpenScreen(NCharacterSelectScreen screen) =>
@@ -257,39 +255,39 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         return true;
     }
 
-    internal static void ClearPendingLaunch()
+    internal static void ClearPendingLaunch() => LaunchContext.Value = null;
+
+    internal sealed class SharedLaunchContext(
+        RewardPoolMultiplayerLobby owner,
+        RewardPoolSharedDraftSession session,
+        string seed,
+        IReadOnlyDictionary<ulong, RewardPoolDefinition> definitions)
     {
-        _launchDefinitions = null;
-        _launchSessionId = null;
+        internal RewardPoolMultiplayerLobby Owner { get; } = owner;
+        internal RewardPoolSharedDraftSession Session { get; } = session;
+        internal string Seed { get; } = seed;
+        internal IReadOnlyDictionary<ulong, RewardPoolDefinition> Definitions { get; } = definitions;
+        internal bool Applied { get; set; }
     }
 
-    internal sealed class SharedLaunchContext
-    {
-        internal RewardPoolMultiplayerLobby Owner;
-        internal string SessionId;
-        internal long Revision;
-        internal Dictionary<ulong, RewardPoolDefinition> Definitions;
-        internal bool Applied;
-    }
-
-    internal static SharedLaunchContext EnterNativeLaunch(StartRunLobby lobby)
+    internal static SharedLaunchContext EnterNativeLaunch(StartRunLobby lobby, string seed)
     {
         var previous = LaunchContext.Value;
+        if (previous is not null && ReferenceEquals(previous.Owner._lobby, lobby))
+            return previous;
         LaunchContext.Value = null;
         if (_current is not { } current || !ReferenceEquals(current._lobby, lobby) || current._session is null)
-        {
-            ClearPendingLaunch();
             return previous;
-        }
-        current.RefreshPresence();
-        if (!current.ReadyToEmbark)
-            throw new InvalidOperationException("All shared draft participants must confirm and synchronize before starting.");
-        current.StageLaunch();
-        LaunchContext.Value = new SharedLaunchContext
+
+        if (current._committedLaunch is null)
         {
-            Owner = current, SessionId = _launchSessionId, Revision = current._session.State.ContentRevision,
-            Definitions = _launchDefinitions
-        };
+            // The native lobby has accepted the launch. Keep its definitions through the
+            // screen transition, while vanilla continues tracking connected peers.
+            current._committedLaunch = new SharedLaunchContext(current, current._session, seed,
+                current.ReadyToEmbark ? current._finalDefinitions : null);
+            current.DetachNetwork();
+        }
+        LaunchContext.Value = current._committedLaunch;
         return previous;
     }
 
@@ -298,7 +296,6 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
     internal static void BeforeSavedRun()
     {
         ClearPendingLaunch();
-        LaunchContext.Value = null;
         _current?.Dispose();
         _current = null;
     }
@@ -309,32 +306,36 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         if (context is null)
             return false;
         var definitions = context.Definitions;
-        var owner = context.Owner;
-        if (context.Applied || owner._disposed || owner._session?.State is not { } currentState
-            || currentState.SessionId != context.SessionId || currentState.ContentRevision != context.Revision
-            || currentState.Phase != RewardPoolSharedDraftPhase.Finalized || !owner.ReadyToEmbark)
+        if (definitions is null)
+            throw new InvalidOperationException("All shared draft participants must confirm and synchronize before starting.");
+        if (context.Applied || !string.Equals(run?.Rng?.StringSeed, context.Seed, StringComparison.Ordinal))
             throw new InvalidOperationException("Shared reward-pool launch context is stale or already consumed.");
-        if (run?.GameMode != GameMode.Standard || run.Players.Count != definitions.Count
-            || run.Players.Any(player => player.Character is not ThermalVortexCharacter
-                || !definitions.ContainsKey(player.NetId)))
+        if (run?.GameMode != GameMode.Standard || run.Players.Count != definitions.Count)
             throw new InvalidOperationException("Shared reward-pool launch roster changed.");
+
+        var playerIds = new HashSet<ulong>();
+        var assignments = new List<(Player Player, ThermalVortexCore Core, RewardPoolDefinition Definition)>(definitions.Count);
         foreach (var player in run.Players)
         {
+            if (player?.Character is not ThermalVortexCharacter || !playerIds.Add(player.NetId)
+                || !definitions.TryGetValue(player.NetId, out var definition))
+                throw new InvalidOperationException("Shared reward-pool launch roster changed.");
             var core = player.GetRelic<ThermalVortexCore>()
                 ?? throw new InvalidOperationException("Shared reward pool requires each player's starting core.");
-            var definition = definitions[player.NetId];
             var validation = definition.Validate();
             if (!validation.IsValid)
                 throw new InvalidOperationException("Invalid shared reward-pool snapshot: " + validation.Message);
+            assignments.Add((player, core, definition));
+        }
+
+        if (!context.Session.TryMarkConsumed(context.Session.State.SessionId, out var error))
+            throw new InvalidOperationException("Could not consume shared reward-pool session: " + error);
+        foreach (var (player, core, definition) in assignments)
+        {
             core.ApplyRewardPoolDefinition(definition);
             RewardPoolForeignMechanics.ApplyPersistentCapabilities(player, RewardPoolCapabilityApplicationPhase.FreshRun);
         }
-        if (!owner._session.TryMarkConsumed(context.SessionId, out var error))
-            throw new InvalidOperationException("Could not consume shared reward-pool session: " + error);
         context.Applied = true;
-        owner._launchApplied = true;
-        owner.DetachNetwork();
-        ClearPendingLaunch();
         return true;
     }
 
@@ -352,8 +353,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         _finalAcks.Clear();
         _editSequences.Clear();
         _remoteCanEmbark = false;
-        ClearPendingLaunch();
-        _lobby.SetReady(false);
+        _finalDefinitions = null;
+        ClearLocalReady();
         Broadcast();
         _view.Show();
     }
@@ -372,7 +373,7 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
 
     internal void Cancel()
     {
-        if (_session is null)
+        if (_session is null || _committedLaunch is not null)
             return;
         if (IsHost)
             CancelLocally("sharedDraftCancelled", true);
@@ -382,6 +383,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
 
     private void Submit(RewardPoolSharedDraftEnvelope envelope)
     {
+        if (_committedLaunch is not null || (envelope.Kind != "cancel" && IsAwaitingResponse))
+            return;
         if (_session is null || !_net.IsConnected || (envelope.Kind != "cancel" && !AllPresent()))
         {
             _error = "sharedDraftDisconnected";
@@ -393,7 +396,10 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         if (IsHost)
             HandleIntent(envelope, LocalId);
         else
+        {
             Send(envelope);
+            _view.Refresh();
+        }
     }
 
     private void HandleIntent(RewardPoolSharedDraftEnvelope envelope, ulong sender)
@@ -431,7 +437,7 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         if (_session.State.ContentRevision != state.ContentRevision)
         {
             _finalAcks.Clear();
-            ClearPendingLaunch();
+            _finalDefinitions = null;
         }
         if (_session.State.Phase == RewardPoolSharedDraftPhase.Finalized)
         {
@@ -443,17 +449,23 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
 
     private void RefreshPresence()
     {
+        if (_committedLaunch is not null)
+            return;
         var now = _lobby.Players.Select(player => player.id).ToHashSet();
         var changed = !_connected.SetEquals(now);
+        var restoredCharacter = false;
+        if (IsHost && changed)
+        {
+            // Native lobby start checks can run before our disconnect callback.
+            foreach (var id in _connected.Where(id => !now.Contains(id)))
+                ForgetPeerConnection(id);
+        }
         if (IsHost && _session is not null)
         {
             foreach (var id in _session.State.ParticipantIds.Where(id => !now.Contains(id)))
-            {
-                _compatible.Remove(id);
                 _reconnecting.Add(id);
-            }
             foreach (var player in _lobby.Players.Where(player => player.character is ThermalVortexCharacter))
-                _reconnecting.Remove(player.id);
+                restoredCharacter |= _reconnecting.Remove(player.id);
         }
         _connected.Clear();
         _connected.UnionWith(now);
@@ -466,9 +478,9 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
             CancelLocally("sharedDraftRosterChanged", true);
             return;
         }
-        if (changed)
+        if (changed || restoredCharacter)
         {
-            _finalAcks.IntersectWith(now);
+            ClearLocalReady();
             Broadcast();
         }
     }
@@ -482,12 +494,27 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
 
     private void OnPeerDisconnected(ulong peer, NetErrorInfo info)
     {
-        if (_session is null || !_session.State.ParticipantIds.Contains(peer) || _launchApplied)
+        if (_committedLaunch is not null)
             return;
-        if (info.GetReason() is NetError.Quit or NetError.Kicked or NetError.HostAbandoned)
+        ForgetPeerConnection(peer);
+        if (_session?.State.ParticipantIds.Contains(peer) == true
+            && info.GetReason() is NetError.Quit or NetError.Kicked or NetError.HostAbandoned)
             CancelLocally("sharedDraftRosterChanged", true);
-        else
-            RefreshPresence();
+        RefreshPresence();
+    }
+
+    private void ForgetPeerConnection(ulong peer)
+    {
+        _compatible.Remove(peer);
+        _finalAcks.Remove(peer);
+        _editSequences.Remove(peer);
+        _clientTokens.Remove(peer);
+    }
+
+    private void ClearLocalReady()
+    {
+        if (_net.IsConnected && _lobby.Players.Any(player => player.id == LocalId && player.isReady))
+            _lobby.SetReady(false);
     }
 
     private void OnWrapper(CustomMessageWrapper wrapper, ulong sender)
@@ -522,8 +549,14 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         {
             if (sender == HostId || IsHost && _lobby.Players.Any(player => player.id == sender))
             {
-                _compatible.Remove(sender);
+                var wasCompatible = _compatible.Contains(sender);
+                ForgetPeerConnection(sender);
                 _error = "sharedDraftVersionMismatch";
+                if (wasCompatible && _session is not null)
+                {
+                    ClearLocalReady();
+                    Broadcast();
+                }
                 if (IsHost && envelope.Kind == "hello")
                     Send(new RewardPoolSharedDraftEnvelope { Kind = "helloAck" }, sender);
             }
@@ -537,8 +570,10 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
             {
                 if (!_clientTokens.TryGetValue(sender, out var token) || token != envelope.ClientToken)
                 {
-                    _editSequences.Remove(sender);
+                    ForgetPeerConnection(sender);
                     _clientTokens[sender] = envelope.ClientToken;
+                    if (_session is not null)
+                        ClearLocalReady();
                 }
                 _compatible.Add(sender);
                 Send(new RewardPoolSharedDraftEnvelope { Kind = "helloAck" }, sender);
@@ -546,6 +581,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
                     Broadcast();
                 return;
             }
+            if (!_clientTokens.TryGetValue(sender, out var currentToken) || currentToken != envelope.ClientToken)
+                return;
             if (envelope.Kind == "finalAck" && _session?.State is { } state
                 && _compatible.Contains(sender)
                 && state.Phase == RewardPoolSharedDraftPhase.Finalized
@@ -555,16 +592,18 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
                     Broadcast();
                 return;
             }
-            if (!_clientTokens.TryGetValue(sender, out var currentToken) || currentToken != envelope.ClientToken)
-                return;
             HandleIntent(envelope, sender);
             return;
         }
         // Clients accept authoritative state only from the actual host peer.
         if (sender != HostId)
             return;
-        _compatible.Add(sender);
         if (envelope.Kind == "helloAck")
+        {
+            _compatible.Add(sender);
+            return;
+        }
+        if (!_compatible.Contains(sender))
             return;
         if (envelope.Kind == "error")
         {
@@ -594,23 +633,31 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
         }
         var wasActive = _session is not null;
         _session = restored;
+        _finalDefinitions = null;
         if (envelope.AcceptedSequences.TryGetValue(LocalId, out var acknowledged))
             _lastOwnAcknowledged = Math.Max(_lastOwnAcknowledged, acknowledged);
         _connected.Clear();
         _connected.UnionWith(envelope.Connected);
         _remoteCanEmbark = envelope.CanEmbark;
         _error = string.Empty;
+        if (!wasActive || !envelope.CanEmbark)
+            ClearLocalReady();
         if (!wasActive)
         {
-            if (_lobby.LocalPlayer.character is not ThermalVortexCharacter)
-                _lobby.SetLocalCharacter(ModelDb.Character<ThermalVortexCharacter>());
-            _lobby.SetReady(false);
+            if (_lobby.LocalPlayer.character is not ThermalVortexCharacter
+                && RewardPoolCharacterSelectUi.FindThermalCharacterButton(_screen) is { IsLocked: false } button)
+            {
+                if (button.IsSelected)
+                    _screen.SelectCharacter(button);
+                else
+                    button.Select();
+            }
             _view.Show();
         }
         if (_session.State.Phase == RewardPoolSharedDraftPhase.Finalized)
         {
             StageLaunch();
-            if (!envelope.CanEmbark)
+            if (!envelope.CanEmbark && _lobby.LocalPlayer.character is ThermalVortexCharacter)
                 Send(new RewardPoolSharedDraftEnvelope
                 {
                     Kind = "finalAck", SessionId = _session.State.SessionId,
@@ -623,8 +670,7 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
     {
         if (!_session.TryGetDefinitions(out var definitions, out var error))
             throw new InvalidOperationException("Shared reward-pool finalization failed: " + error);
-        _launchDefinitions = definitions.ToDictionary(pair => pair.Key, pair => pair.Value.Clone());
-        _launchSessionId = _session.State.SessionId;
+        _finalDefinitions = definitions;
     }
 
     private void SendHello() => Send(new RewardPoolSharedDraftEnvelope { Kind = "hello" });
@@ -684,15 +730,14 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
                 SessionId = _session?.State.SessionId ?? string.Empty
             });
         _session = null;
+        _finalDefinitions = null;
         _finalAcks.Clear();
         _editSequences.Clear();
         _reconnecting.Clear();
         _remoteCanEmbark = false;
         _lastOwnAcknowledged = _ownSequence;
         _error = reason;
-        ClearPendingLaunch();
-        if (_net.IsConnected)
-            _lobby.SetReady(false);
+        ClearLocalReady();
     }
 
     private static string ComputeCatalogFingerprint()
@@ -704,7 +749,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
             text.Append(package.Id).Append(':').Append(package.Origin).Append(':').Append(package.IsSupport)
                 .Append(':').AppendJoin(',', package.CardIds.Order(StringComparer.Ordinal)).Append(';');
         foreach (var card in RewardPoolCatalog.GetRequiredMainCards().Concat(RewardPoolCatalog.GetMainRewardCandidates(true))
-                     .Concat(RewardPoolCatalog.GetAllExtraRewardCandidates()).OrderBy(card => card.Id.ToString(), StringComparer.Ordinal))
+                     .Concat(RewardPoolCatalog.GetAllExtraRewardCandidates(multiplayer: true))
+                     .OrderBy(card => card.Id.ToString(), StringComparer.Ordinal))
             text.Append(card.Id).Append(':').Append(card.Rarity).Append(':').Append(card.MultiplayerConstraint).Append(';');
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
     }
@@ -733,11 +779,8 @@ internal sealed class RewardPoolMultiplayerLobby : IDisposable
 
     private void OnScreenTreeExiting()
     {
-        if (!_launchApplied)
-        {
+        if (_committedLaunch is null)
             Cancel();
-            ClearPendingLaunch();
-        }
         Dispose();
         if (ReferenceEquals(_current, this))
             _current = null;
@@ -792,7 +835,8 @@ internal static class RewardPoolSharedDraftNativeLaunchPatch
         out RewardPoolMultiplayerLobby.SharedLaunchContext __state)
     {
         var lobby = (__instance as NCharacterSelectScreen)?.Lobby ?? __args.OfType<StartRunLobby>().FirstOrDefault();
-        __state = RewardPoolMultiplayerLobby.EnterNativeLaunch(lobby);
+        var seed = __args.OfType<string>().SingleOrDefault();
+        __state = RewardPoolMultiplayerLobby.EnterNativeLaunch(lobby, seed);
     }
 
     [HarmonyPostfix]

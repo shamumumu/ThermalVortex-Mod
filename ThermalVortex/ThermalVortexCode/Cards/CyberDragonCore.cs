@@ -16,9 +16,8 @@ public class CyberDragonCore : MainDeckCard
     public override string PortraitPath => "cyber_dragon_core.png".CardImagePath();
     public override string BetaPortraitPath => "cyber_dragon_core.png".CardImagePath();
 
-    public CyberDragonCore() : base(1, CardType.Skill, CardRarity.Common, TargetType.Self)
+    public CyberDragonCore() : base(0, CardType.Skill, CardRarity.Common, TargetType.Self)
     {
-        WithCostUpgradeBy(-1);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MATERIAL"),
             CardPreviewExplanation<CyberDragon>(),
@@ -37,40 +36,52 @@ public class CyberDragonCore : MainDeckCard
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var validMaterials = GetValidMaterials(Owner);
+        var owner = Owner;
+        var isCombatValid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        if (!isCombatValid())
+            return;
+
+        var validMaterials = GetValidMaterials(owner);
         var material = await CardSelectionHelper.ChooseOne(
             ctx,
-            Owner,
+            owner,
             validMaterials,
             "THERMALVORTEX-MATERIAL_MONSTER.selectionPrompt",
             false);
-        if (material is null
-            || !GetValidMaterials(Owner).Any(candidate => ReferenceEquals(candidate, material)))
+        if (!isCombatValid() || material is null
+            || !GetValidMaterials(owner).Any(candidate => ReferenceEquals(candidate, material)))
             return;
 
-        var dragon = CyberSeries.CreateGeneratedCard<CyberDragon>(Owner, this);
+        var dragon = CyberSeries.CreateGeneratedCard<CyberDragon>(owner, this);
         var played = false;
         if (dragon is not null)
         {
-            // Preflight against the field after using the selected material.
-            using var replacementSlot = MonsterFieldService.PushTemporaryCapacityBonus(Owner, 1);
+            var canUseMaterial = MonsterFieldService.CaptureSharedFieldTarget(owner, material);
+            var paid = false;
             try
             {
                 played = await EffectTargeting.PlayImmediately(
                     ctx,
-                    Owner,
+                    owner,
                     dragon,
-                    canPrepare: () => MonsterFieldService.IsOnField(material),
+                    replacementSource: material,
+                    canPrepare: canUseMaterial,
+                    canExecute: () => paid,
+                    isOperationValid: isCombatValid,
                     prepare: async () =>
                     {
-                        replacementSlot.Dispose();
-                        using (MonsterFieldService.ReserveCapacitySlots(Owner))
-                            await MonsterFieldService.UseMaterialsToDiscard(ctx, [material], this);
+                        if (!MonsterFieldService.CanPlaceOnField(dragon))
+                            return;
+
+                        paid = await MonsterFieldService.TryUseFieldMaterialToDiscard(ctx, owner, material, this);
+                        if (!paid)
+                            return;
+
                         dragon.SetToFreeThisTurn();
                         await ThermalVortexCommandCompat.AddGeneratedCardToCombat(
                             dragon,
                             PileType.Hand,
-                            Owner,
+                            owner,
                             CardPilePosition.Top);
                         dragon.RefreshSpecialSummonCost();
                     });
@@ -85,7 +96,7 @@ public class CyberDragonCore : MainDeckCard
         if (!played)
             return;
 
-        await CyberSeries.GenerateCyberLarvaToDiscard(Owner, this);
+        await CyberSeries.GenerateCyberLarvaToDiscard(owner, this);
     }
 
     private IReadOnlyList<CardModel> GetValidMaterials(Player owner)
@@ -99,7 +110,7 @@ public class CyberDragonCore : MainDeckCard
 
         dragon.Owner = owner;
         ThermalVortexGeneratedCards.MatchUpgrade(dragon, this);
-        return MonsterFieldService.GetMonsters(owner)
+        return SharedMonsterField.GetMonsters(owner)
             .Where(material => CanSummonAfterUsingMaterial(owner, dragon, material))
             .ToList();
     }
@@ -112,8 +123,7 @@ public class CyberDragonCore : MainDeckCard
         if (!MonsterFieldService.CanPlaceOnFieldAfterRemoving(owner, [material]))
             return false;
 
-        using var replacementSlot = MonsterFieldService.PushTemporaryCapacityBonus(owner, 1);
-        return EffectTargeting.CanPlayImmediately(owner, dragon);
+        return EffectTargeting.CanPlayImmediately(owner, dragon, replacementSource: material);
     }
 
 }

@@ -14,14 +14,14 @@ public class PotOfGreed : MainDeckCard
 
     public PotOfGreed() : base(0, CardType.Skill, CardRarity.Rare, TargetType.Self)
     {
-        WithCards(2, 0);
+        WithCards(3, 1);
         WithEnergy(1, 1);
         WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        await CardPileCmd.Draw(ctx, 2, Owner, false);
+        await CardPileCmd.Draw(ctx, DynamicVars.Cards.BaseValue, Owner, false);
         await PlayerCmd.GainEnergy(CurrentUpgradeLevel > 0 ? 2 : 1, Owner);
     }
 }

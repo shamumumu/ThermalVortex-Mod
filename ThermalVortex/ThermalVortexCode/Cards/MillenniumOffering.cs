@@ -22,7 +22,7 @@ public class MillenniumOffering : MainDeckCard, IMillenniumCard
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || MonsterFieldService.GetMonsters(Owner).Count >= RequiredMaterials);
+        base.IsPlayable && (Owner is null || SharedMonsterField.GetMonsters(Owner).Count >= RequiredMaterials);
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
@@ -34,7 +34,7 @@ public class MillenniumOffering : MainDeckCard, IMillenniumCard
         var materials = await CardSelectionHelper.ChooseMany(
             ctx,
             owner,
-            MonsterFieldService.GetMonsters(owner),
+            SharedMonsterField.GetMonsters(owner),
             "THERMALVORTEX-MATERIAL_MONSTER.selectionPrompt",
             RequiredMaterials,
             RequiredMaterials,
@@ -43,9 +43,11 @@ public class MillenniumOffering : MainDeckCard, IMillenniumCard
         if (!isCombatValid() || materials.Count < RequiredMaterials)
             return;
 
-        foreach (var material in materials)
+        var payments = materials.Select(material => (Card: material,
+            IsCurrent: MonsterFieldService.CaptureSharedFieldTarget(owner, material))).ToArray();
+        foreach (var (material, isCurrent) in payments)
         {
-            if (!await MonsterFieldService.TryUseFieldMaterialToDiscard(ctx, owner, material, this))
+            if (!isCurrent() || !await MonsterFieldService.TryUseFieldMaterialToDiscard(ctx, owner, material, this))
                 return;
         }
 

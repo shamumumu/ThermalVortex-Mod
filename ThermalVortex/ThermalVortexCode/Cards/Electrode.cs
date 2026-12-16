@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using ThermalVortex.ThermalVortexCode.Extensions;
+using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Powers;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
@@ -27,8 +28,12 @@ public class Electrode : ThunderPoleCard
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
         await CommonActions.CardBlock(this, play);
-        await ResolveMonsterSummon(play);
+        if (await ResolveMonsterSummonAndGetEffectSource(play) is Electrode source)
+            await MonsterSummonEffects.ResolvePoleLink(ctx, play, source, () => source.ResolvePowerAndLink(ctx));
+    }
 
+    private async Task ResolvePowerAndLink(PlayerChoiceContext ctx)
+    {
         var powerCards = CardPile.GetCards(Owner, PileType.Hand, PileType.Draw)
             .Where(card => card.Type == CardType.Power)
             .Where(card => EffectTargeting.CanPlayImmediately(Owner, card))
@@ -39,7 +44,7 @@ public class Electrode : ThunderPoleCard
             : null;
 
         if (powerToPlay is not null)
-            await EffectTargeting.PlayImmediately(ctx, Owner, powerToPlay);
+            await EffectTargeting.PlayLinkedCard(ctx, Owner, powerToPlay);
 
         var linkedMonster = await ResolveLinkedSummon(ctx);
         if (linkedMonster is not null

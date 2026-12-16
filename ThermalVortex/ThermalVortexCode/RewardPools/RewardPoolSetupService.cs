@@ -9,6 +9,31 @@ internal sealed class RewardPoolConfig : SimpleModConfig
     [ConfigHideInUI]
     [ConfigIgnoreRestoreDefaults]
     public static string LastValidManualRewardPool { get; set; } = string.Empty;
+
+    [ConfigHideInUI]
+    [ConfigIgnoreRestoreDefaults]
+    public static int CombatTutorialSeen { get; set; }
+
+    [ConfigHideInUI]
+    [ConfigIgnoreRestoreDefaults]
+    public static bool ExtraDeckPackTutorialSeen { get; set; }
+
+    [ConfigHideInUI]
+    [ConfigIgnoreRestoreDefaults]
+    public static bool RewardPoolManagerTutorialSeen { get; set; }
+
+    internal static void SaveTutorialProgress()
+    {
+        try
+        {
+            if (ModConfigRegistry.Get<RewardPoolConfig>() is not null)
+                ModConfig.SaveDebounced<RewardPoolConfig>(0);
+        }
+        catch (Exception ex)
+        {
+            MainFile.Logger.Info($"Could not save reward tutorial progress: {ex.Message}");
+        }
+    }
 }
 
 public static class RewardPoolConfigRegistration

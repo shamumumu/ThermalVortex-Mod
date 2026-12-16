@@ -28,15 +28,11 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
 {
     private readonly List<CardExplanationBinding> _explanationBindings = [];
     private bool _explanationTipsAdded;
-    private static readonly IReadOnlyDictionary<string, string[]> ExplanationDependencies =
-        new Dictionary<string, string[]>
-        {
-            ["THERMALVORTEX-XYZ"] =
-            ["THERMALVORTEX-MATERIAL", "THERMALVORTEX-EXTRA_DECK", "THERMALVORTEX-FUSION_MONSTER"],
-            ["THERMALVORTEX-FUSION_MATERIAL"] =
-            ["THERMALVORTEX-XYZ", "THERMALVORTEX-MATERIAL"]
-        };
     private CyberDevourDisplaySnapshot _cyberDevourDisplaySnapshot;
+
+    // Runs the effect without native card-play/payment hooks. Monsters that
+    // pay costs inside OnPlay provide a dedicated effect implementation.
+    internal virtual Task ReplayMonsterSummonEffect(PlayerChoiceContext ctx, CardPlay play) => OnPlay(ctx, play);
 
     // Retain the legacy bool for old saves. An old true value represents one
     // spent attempt when the new integer property is absent.
@@ -49,39 +45,50 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
     [SavedProperty]
     public int AliceQuotaTurnNumber { get; set; } = -1;
 
-    private PlayerCombatState _aliceQuotaCombatState;
+    // A transfer can return the same entity to its earlier controller in
+    // the same turn. Keep each player's last turn on this card independently.
+    private Dictionary<PlayerCombatState, (int Turn, int Used)> _aliceQuotas;
 
-    internal bool TryConsumeAliceSpecialSummonQuota(int limit)
+    internal bool HasAliceSpecialSummonQuota(int limit) =>
+        BindAliceQuota() is not null && AliceSummonsUsedThisTurn < limit;
+
+    private PlayerCombatState BindAliceQuota()
     {
-        var combatState = Owner?.PlayerCombatState;
-        if (combatState is null)
-            return false;
+        if (Owner?.PlayerCombatState is not { } state)
+            return null;
 
-        // The first binding preserves the legacy saved counters. After that,
-        // the owner's actual turn number also distinguishes extra turns.
-        if ((_aliceQuotaCombatState is not null
-                && !ReferenceEquals(_aliceQuotaCombatState, combatState))
-            || (AliceQuotaTurnNumber >= 0 && AliceQuotaTurnNumber != combatState.TurnNumber))
+        if (_aliceQuotas is null)
         {
-            ResetAliceSpecialSummonQuota();
+            // Bind the existing save fields only to the first owner.
+            _aliceQuotas = new(ReferenceEqualityComparer.Instance);
+            _aliceQuotas[state] = (AliceQuotaTurnNumber < 0 ? state.TurnNumber : AliceQuotaTurnNumber,
+                Math.Max(AliceSummonsUsedThisTurn, AliceConsumedThisTurn ? 1 : 0));
         }
-        _aliceQuotaCombatState = combatState;
-        AliceQuotaTurnNumber = combatState.TurnNumber;
-
-        var used = Math.Max(AliceSummonsUsedThisTurn, AliceConsumedThisTurn ? 1 : 0);
-        if (used >= Math.Max(0, limit))
-            return false;
-
-        AliceSummonsUsedThisTurn = used + 1;
-        AliceConsumedThisTurn = true;
-        return true;
+        if (!_aliceQuotas.TryGetValue(state, out var quota) || quota.Turn != state.TurnNumber)
+            _aliceQuotas[state] = quota = (state.TurnNumber, 0);
+        AliceQuotaTurnNumber = state.TurnNumber;
+        AliceSummonsUsedThisTurn = quota.Used;
+        AliceConsumedThisTurn = AliceSummonsUsedThisTurn > 0;
+        return state;
     }
 
-    internal void ResetAliceSpecialSummonQuota()
+    internal void RecordAliceSpecialSummon()
     {
+        if (BindAliceQuota() is not { } state)
+            return;
+        AliceSummonsUsedThisTurn++;
+        _aliceQuotas[state] = (state.TurnNumber, AliceSummonsUsedThisTurn);
+        AliceConsumedThisTurn = true;
+    }
+
+    // Both native CreateClone and replay's direct CombatState.CloneCard use
+    // this hook. A change of controller or pile never clones the card.
+    protected override void DeepCloneFields()
+    {
+        base.DeepCloneFields();
         AliceSummonsUsedThisTurn = 0;
         AliceConsumedThisTurn = false;
-        _aliceQuotaCombatState = null;
+        _aliceQuotas = null;
         AliceQuotaTurnNumber = -1;
     }
 
@@ -92,8 +99,18 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
 
     // Generic combat generation uses the same eligible cards as ordinary rewards.
     // Effects that explicitly create a named token do not consult this property.
-    public override bool CanBeGeneratedInCombat =>
-        RewardPoolCatalog.IsLegalMainRewardCandidate(this);
+    public override bool CanBeGeneratedInCombat
+    {
+        get
+        {
+            // Factory candidates can be canonical models, which have no readable Owner.
+            var run = (IsMutable ? Owner?.RunState : null) ?? RunManager.Instance?.DebugOnlyGetState();
+            var multiplayer = (run?.CardMultiplayerConstraint ?? MultiplayerConstraint)
+                == CardMultiplayerConstraint.MultiplayerOnly;
+            return (run is null || IsAllowedInRun(run))
+                && RewardPoolCatalog.TryGetMainRewardCandidate(RewardPoolCatalog.GetId(this), multiplayer, out _);
+        }
+    }
 
     public override CardPoolModel VisualCardPool
     {
@@ -123,6 +140,7 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
     }
 
     internal IReadOnlyList<CardExplanationBinding> ExplanationBindings => _explanationBindings;
+    internal Player ExplanationOwner => TryGetOwner();
 
     internal CyberDevourDisplaySnapshot CyberDevourDisplaySnapshot => _cyberDevourDisplaySnapshot;
 
@@ -149,28 +167,8 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
         var visited = new HashSet<string>(StringComparer.Ordinal);
         foreach (var binding in _explanationBindings)
         {
-            if (!binding.AppliesTo(card) || !visited.Add(binding.Id))
-                continue;
-
-            yield return binding.CreateTip(card);
-            foreach (var tip in CreateDependencyTips(binding.Id, visited))
-                yield return tip;
-        }
-    }
-
-    internal static IEnumerable<IHoverTip> CreateDependencyTips(string key, HashSet<string> visited)
-    {
-        if (!ExplanationDependencies.TryGetValue(key, out var dependencies))
-            yield break;
-
-        foreach (var dependency in dependencies)
-        {
-            if (!visited.Add(dependency))
-                continue;
-
-            yield return KeywordTip(dependency);
-            foreach (var tip in CreateDependencyTips(dependency, visited))
-                yield return tip;
+            if (binding.AppliesTo(card) && visited.Add(binding.Id))
+                yield return binding.CreateTip(card);
         }
     }
 
@@ -180,7 +178,6 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
         new(
             key,
             card => KeywordTip(key, (card as ThermalVortexCard)?.TryGetOwner()),
-            _ => new LocString("card_keywords", $"{key}.title").GetFormattedText(),
             appliesTo);
 
     // These bindings explain words in the card text without granting keywords,
@@ -192,7 +189,6 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
         new(
             $"NATIVE_KEYWORD:{keyword}",
             _ => HoverTipFactory.FromKeyword(keyword),
-            _ => ((HoverTip)HoverTipFactory.FromKeyword(keyword)).Title,
             card => (appliesTo?.Invoke(card) ?? true)
                 && !card.Keywords.Contains(keyword)
                 && (keyword != CardKeyword.Exhaust || !card.Keywords.Contains(CardKeyword.Ethereal)));
@@ -201,20 +197,17 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
         new(
             "NATIVE_STATIC:BLOCK",
             _ => HoverTipFactory.Static(StaticHoverTip.Block, []),
-            _ => new LocString("static_hover_tips", "BLOCK.title").GetFormattedText(),
             card => !card.GainsBlock);
 
     private protected static CardExplanationBinding PowerExplanation<T>() where T : PowerModel =>
         new(
             $"NATIVE_POWER:{typeof(T).FullName}",
-            _ => HoverTipFactory.FromPower<T>(null),
-            _ => ((HoverTip)HoverTipFactory.FromPower<T>(null)).Title);
+            _ => HoverTipFactory.FromPower<T>(null));
 
     private protected static CardExplanationBinding EnergyExplanation() =>
         new(
             "NATIVE_STATIC:ENERGY",
-            card => HoverTipFactory.ForEnergy(card),
-            _ => new LocString("static_hover_tips", "ENERGY.title").GetFormattedText());
+            card => HoverTipFactory.ForEnergy(card));
 
     private protected static CardExplanationBinding ExtraDeckExplanation() =>
         KeywordExplanation("THERMALVORTEX-EXTRA_DECK");
@@ -223,8 +216,7 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
         bool matchSourceUpgrade = true) where T : CardModel =>
         new(
             $"CARD_PREVIEW:{typeof(T).FullName}",
-            source => CardPreviewTip<T>(source, matchSourceUpgrade),
-            source => CardPreviewTitle<T>(source, matchSourceUpgrade));
+            source => CardPreviewTip<T>(source, matchSourceUpgrade));
 
     protected static IEnumerable<IHoverTip> CardPreviewTips(params CardModel[] cards)
     {
@@ -249,16 +241,6 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
         if (matchSourceUpgrade)
             ThermalVortexGeneratedCards.MatchUpgrade(preview, source);
         return new CardHoverTip(preview ?? ModelDb.Card<T>());
-    }
-
-    private static string CardPreviewTitle<T>(
-        CardModel source,
-        bool matchSourceUpgrade) where T : CardModel
-    {
-        var preview = ModelDb.Card<T>()?.ToMutable() as T;
-        if (matchSourceUpgrade)
-            ThermalVortexGeneratedCards.MatchUpgrade(preview, source);
-        return (preview ?? ModelDb.Card<T>())?.Title ?? typeof(T).Name;
     }
 
     internal static IHoverTip KeywordTip(string key, Player owner = null)
@@ -362,14 +344,11 @@ public abstract class ThermalVortexCard(int cost, CardType type, CardRarity rari
 internal sealed class CardExplanationBinding(
     string id,
     Func<CardModel, IHoverTip> createTip,
-    Func<CardModel, string> getExpectedTitle,
     Func<CardModel, bool> appliesTo = null)
 {
     internal string Id { get; } = id;
 
     internal IHoverTip CreateTip(CardModel card) => createTip(card);
-
-    internal string GetExpectedTitle(CardModel card) => getExpectedTitle(card);
 
     internal bool AppliesTo(CardModel card) => appliesTo?.Invoke(card) ?? true;
 }
@@ -408,9 +387,14 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
     public abstract int MonsterMaxHp { get; }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (EffectTargeting.IsImmediatePlayEvaluation
+        base.IsPlayable && HasSummonCapacityForPlay;
+
+    protected virtual bool HasSummonCapacityForPlay =>
+        EffectTargeting.IsImmediatePlayEvaluation
             ? MonsterFieldService.CanPlaceOnField(this)
-            : MonsterFieldService.CanNormalSummonOnField(this));
+            : MonsterFieldService.CanNormalSummonOnField(this);
+
+    internal bool CanSummonFromPlay => HasSummonCapacityForPlay;
 
     protected override void AddExtraArgsToDescription(LocString locString)
     {
@@ -421,16 +405,22 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
     protected Task ResolveMonsterSummon(CardPlay play) =>
         ResolveMonsterSummon(play, showManualSummonVfx: true);
 
-    protected async Task ResolveMonsterSummon(CardPlay play, bool showManualSummonVfx)
+    protected Task ResolveMonsterSummon(CardPlay play, bool showManualSummonVfx) =>
+        ResolveMonsterSummonAndGetEffectSource(play);
+
+    // Costs paid after placement belong to this play's effect source. It can
+    // be the Phantom's private snapshot and must never be added to a pile.
+    protected async Task<CardModel> ResolveMonsterSummonAndGetEffectSource(CardPlay play)
     {
-        // The Phantom owns its summon. Its effect snapshot is never a body.
-        if (ChaosPhantomCopyService.IsResolvingCopiedSource(this))
-            return;
+        if (ChaosPhantomCopyService.IsResolvingCopiedSource(this)
+            || MonsterSummonEffects.IsAdditionalResolution(this))
+            return this;
 
         if (play.IsFirstInSeries)
         {
+            MonsterSummonEffects.CapturePlay(play);
             MonsterFieldService.MarkPending(this);
-            return;
+            return this;
         }
 
         // Replay effects execute the same CardModel more than once, but a card
@@ -439,7 +429,7 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
         // monster body with the same upgrades and card state.
         var duplicate = CloneMonsterForReplay();
         if (duplicate is null)
-            return;
+            return null;
 
         var entered = false;
         var summoned = false;
@@ -452,7 +442,9 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
         MonsterFieldEventService.MonsterEnteredVisual += MarkEntered;
         try
         {
+            MonsterSummonEffects.CapturePlayFor(duplicate, play);
             summoned = await MonsterFieldService.SpecialSummon(null, duplicate, this);
+            return summoned || entered ? duplicate : null;
         }
         finally
         {
@@ -468,10 +460,9 @@ public abstract class MonsterCard(int cost, CardType type, CardRarity rarity, Ta
     {
         // CloneCard registers the clone and preserves its owner and mutability.
         var duplicate = Owner?.Creature?.CombatState?.CloneCard(this);
-        if (duplicate is not ThermalVortexCard duplicateMonster)
+        if (duplicate is not ThermalVortexCard)
             return duplicate;
 
-        duplicateMonster.ResetAliceSpecialSummonQuota();
         CyberDevourState.CopyForCombatClone(this, duplicate);
         MonsterFieldUpgradeLockService.CopyForReplay(this, duplicate);
         MonsterFieldDampenCompatibilityPatch.CopyRestoreLevelForReplay(this, duplicate);

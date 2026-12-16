@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using ThermalVortex.ThermalVortexCode.CardInspection;
 using ThermalVortex.ThermalVortexCode.Cards;
 
 namespace ThermalVortex.ThermalVortexCode.Patches;
@@ -120,6 +121,9 @@ internal static class CardEffectPreviewSelectionCreatePatch
 [HarmonyPatch(typeof(NSimpleCardSelectScreen), "OnCardClicked")]
 internal static class CardEffectPreviewSelectionChangedPatch
 {
+    private static bool Prefix(NSimpleCardSelectScreen __instance, CardModel __0) =>
+        CardSelectionHelper.CanSelectDisplayedCard(__instance, __0);
+
     private static void Postfix(NSimpleCardSelectScreen __instance) =>
         CardEffectPreviewUi.SelectionChanged(__instance);
 }
@@ -227,16 +231,25 @@ internal partial class CardEffectPreviewPanel : Control
     private Vector2 _lastViewportSize;
     private string _lastDescription;
     private Creature _lastTarget;
+    private CardInspectionDisplayContext _hoverDisplay;
+    private Rect2 _hoverAvailableBounds;
+    private bool _hoverCardReady;
     private double _refreshElapsed;
     private bool _released;
     internal bool IsTargetingPanel { get; set; }
+    internal NCard RenderedCard => !_released && _hoverCardReady ? _cardNode : null;
+    internal Rect2 HoverCardBounds { get; private set; }
 
-    internal static CardEffectPreviewPanel Create(CardModel source, CardEffectSelectionPreview preview)
+    internal static CardEffectPreviewPanel Create(CardModel source, CardEffectSelectionPreview preview,
+        CardInspectionDisplayContext hoverDisplay = null, Rect2 hoverBounds = default)
     {
         CardEffectPreviewPanel panel = null;
         try
         {
-            if (source?.MutableClone() is not CardModel clone)
+            var clone = hoverDisplay is null
+                ? source?.MutableClone() as CardModel
+                : CyberDevourState.CreateInspectionSnapshot(source);
+            if (clone is null)
                 return null;
 
             var fixedCards = preview.FixedCards?.ToArray() ?? [];
@@ -246,11 +259,23 @@ internal partial class CardEffectPreviewPanel : Control
                 MouseFilter = MouseFilterEnum.Ignore,
                 FocusMode = FocusModeEnum.None,
                 ZIndex = 150,
-                _fixedCards = fixedCards
+                Visible = hoverDisplay is null,
+                _fixedCards = fixedCards,
+                _hoverDisplay = hoverDisplay
             };
-            panel._binding = CardEffectPreviewContext.Bind(clone, source, null,
+            panel._binding = CardEffectPreviewContext.Bind(clone, source, hoverDisplay?.PreviewTarget,
                 fixedCards.Length > 0 ? fixedCards : null, preview.IsFusionSelection);
             panel._cardNode = NCard.Create(clone, ModelVisibility.Visible);
+            if (hoverDisplay is not null)
+            {
+                panel._cardNode.SetMeta(CardInspectionRegistry.DisplayOnlyCardMeta, true);
+                panel._cardNode.MouseBehaviorRecursive = MouseBehaviorRecursiveEnum.Disabled;
+                // Fit the panel before it enters the scene. The native card
+                // can initialize at its own scale without changing the fit.
+                panel.SetHoverBounds(hoverBounds);
+                panel._cardNode.Position = Vector2.Zero;
+                panel._cardNode.Scale = Vector2.One;
+            }
             panel.AddChild(panel._cardNode);
             panel._cardNode.MouseFilter = MouseFilterEnum.Ignore;
             panel._cardNode.FocusMode = FocusModeEnum.None;
@@ -272,6 +297,13 @@ internal partial class CardEffectPreviewPanel : Control
         {
             // NCard initializes its labels in its own _Ready, before this
             // parent becomes ready. Create can run outside the scene tree.
+            if (_hoverDisplay is not null)
+            {
+                CardInspectionScreenAccess.SetPreviewFlags(_cardNode, _hoverDisplay);
+                RefreshReadyCard();
+                _hoverCardReady = true;
+                return;
+            }
             _cardNode.SetPretendCardCanBePlayed(true);
             SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             _cardNode.Scale = Vector2.One;
@@ -295,6 +327,9 @@ internal partial class CardEffectPreviewPanel : Control
             SelectedCards = _fixedCards.Concat(selected)
                 .Distinct<CardModel>(ReferenceEqualityComparer.Instance).ToList()
         };
+        if (_binding.State.IsFusionSelection)
+            Vfx.DuelMaterialMark.RefreshSelection(GetParent() as NSimpleCardSelectScreen,
+                _binding.State.SelectedCards);
         Refresh();
     }
 
@@ -304,6 +339,33 @@ internal partial class CardEffectPreviewPanel : Control
             return;
         _binding.State = _binding.State with { Target = target };
         Refresh();
+    }
+
+    internal void UpdateCombatHover(CardInspectionDisplayContext display, Rect2 bounds)
+    {
+        if (_released || _hoverDisplay is null || !IsNodeReady())
+            return;
+
+        if (bounds != _hoverAvailableBounds)
+            SetHoverBounds(bounds);
+        if (display == _hoverDisplay)
+            return;
+
+        _hoverDisplay = display;
+        _binding.State = _binding.State with { Target = display.PreviewTarget };
+        CardInspectionScreenAccess.SetPreviewFlags(_cardNode, display);
+        _lastDescription = null;
+        Refresh();
+    }
+
+    private void SetHoverBounds(Rect2 bounds)
+    {
+        _hoverAvailableBounds = bounds;
+        var nativeSize = NCard.defaultSize;
+        var scale = Math.Min(bounds.Size.X / nativeSize.X, bounds.Size.Y / nativeSize.Y);
+        HoverCardBounds = new Rect2(bounds.Position, nativeSize * scale);
+        Position = HoverCardBounds.GetCenter();
+        Scale = Vector2.One * scale;
     }
 
     public override void _Process(double delta)
@@ -341,19 +403,25 @@ internal partial class CardEffectPreviewPanel : Control
     {
         var model = _cardNode.Model;
         var target = _binding.State.Target;
-        if (!ReferenceEquals(_lastTarget, target))
+        var pile = _hoverDisplay?.Pile ?? PileType.Hand;
+        var mode = _hoverDisplay?.Mode ?? CardPreviewMode.Normal;
+        if (_hoverDisplay is null && !ReferenceEquals(_lastTarget, target))
         {
             _cardNode.SetPreviewTarget(target);
             _lastTarget = target;
         }
         model.DynamicVars.ClearPreview();
-        model.UpdateDynamicVarPreview(CardPreviewMode.Normal, target, model.DynamicVars);
-        var description = model.GetDescriptionForPile(PileType.Hand, target);
+        model.UpdateDynamicVarPreview(mode, target, model.DynamicVars);
+        var description = mode == CardPreviewMode.Upgrade
+            ? model.GetDescriptionForUpgradePreview()
+            : model.GetDescriptionForPile(pile, target);
         if (!string.Equals(_lastDescription, description, StringComparison.Ordinal))
         {
             _lastDescription = description;
-            _cardNode.UpdateVisuals(PileType.Hand, CardPreviewMode.Normal);
+            _cardNode.UpdateVisuals(pile, mode);
         }
+        if (_hoverDisplay is not null)
+            return;
         var viewport = GetViewportRect().Size;
         if (_lastViewportSize == viewport)
             return;

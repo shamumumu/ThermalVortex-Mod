@@ -24,7 +24,9 @@ public sealed record RewardPoolConstructionMetadata
 
     public RewardPoolConstructionMetadata Snapshot() => this with
     {
-        CardPoints = new Dictionary<string, int>(CardPoints ?? [], StringComparer.Ordinal)
+        // Keep the recorded prices. Reject alias collisions instead of overwriting either price.
+        CardPoints = (CardPoints ?? []).ToDictionary(
+            pair => RewardPoolCatalog.CurrentCardId(pair.Key), pair => pair.Value, StringComparer.Ordinal)
     };
 }
 
@@ -33,7 +35,7 @@ public static class RewardPoolConstruction
     public static RewardPoolConstructionMetadata Price(IEnumerable<string> cardIds)
     {
         var prices = cardIds.Distinct(StringComparer.Ordinal).ToDictionary(
-            id => id,
+            RewardPoolCatalog.CurrentCardId,
             id => RewardPoolConstructionCatalog.TryGetPoints(id, out var points)
                 ? points
                 : throw new InvalidOperationException($"No construction price for '{id}'."),

@@ -29,8 +29,7 @@ internal static class PowerDescriptionValues
             [Number<MillenniumContractBookPower>("EnergyGain", 2, p => p.EnergyGain),
              Number<MillenniumContractBookPower>("DrawReduction", 1, p => p.DrawReduction)],
         MillenniumSleepingTabletPower =>
-            [Number<MillenniumSleepingTabletPower>("RandomPieceCount", 1, p => p.RandomPieceCount),
-             Number<MillenniumSleepingTabletPower>("ChosenPieceCount", 0, p => p.ChosenPieceCount)],
+            [Number<MillenniumSleepingTabletPower>("RandomPieceCount", 1, p => p.RandomPieceCount)],
         FusionPreparationPower =>
             [Number<FusionPreparationPower>("MonsterCount", 1, p => p.PendingMonsterCount),
              Number<FusionPreparationPower>("EnergyGain", FusionPreparation.BaseEnergyGain, p => p.PendingEnergy)],
@@ -51,8 +50,6 @@ internal static class PowerDescriptionValues
 
         return power switch
         {
-            MillenniumSleepingTabletPower { RandomPieceCount: > 0, ChosenPieceCount: > 0 } => key + ".mixed",
-            MillenniumSleepingTabletPower { RandomPieceCount: 0, ChosenPieceCount: > 0 } => key + ".choose",
             RaTransitionPower { HasPhoenixTransition: true, HasRaTransition: false } => key + ".phoenix",
             RaTransitionPower { HasPhoenixTransition: false, HasRaTransition: true } => key + ".ra",
             CyberWeldingPower { HasPendingOutput: false } => key + ".resolved",

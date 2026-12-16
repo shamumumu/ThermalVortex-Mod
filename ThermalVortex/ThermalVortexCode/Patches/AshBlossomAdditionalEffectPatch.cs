@@ -122,12 +122,12 @@ internal static class AshBlossomDiscardPatch
 internal static class AshBlossomExhaustPatch
 {
     [HarmonyPrefix]
-    private static bool NegateExhaust(CardModel __1, ref Task __result)
+    private static bool NegateExhaust(CardModel __1, ref Task<CardPileAddResult?> __result)
     {
         if (__1?.Pile?.Type is not (PileType.Draw or PileType.Hand or PileType.Discard)
             || !AshBlossomActionNegation.TryNegateFrom())
             return true;
-        __result = Task.CompletedTask;
+        __result = Task.FromResult<CardPileAddResult?>(null);
         return false;
     }
 }

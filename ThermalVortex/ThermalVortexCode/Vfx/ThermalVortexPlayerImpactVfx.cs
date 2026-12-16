@@ -91,6 +91,7 @@ internal static class ThermalVortexPlayerImpactVfx
             if (target?.IsPlayer != true || CombatManager.Instance?.IsInProgress != true)
                 return;
 
+            DuelCombatRayVfx.Block(target, absorbed: true);
             SfxCmd.Play("event:/sfx/block_hit", 1f);
 
             var creatureNode = target.GetCreatureNode();

@@ -12,6 +12,7 @@ internal sealed partial class RewardPoolBuilderSession
     private Control _managerStage;
     private Control _managerGridArea;
     private Label _managerTitle;
+    private Label _managerTutorialHint;
     private HBoxContainer _managerCountRow;
     private Button _managerGroupButton;
     private Button _managerPickupButton;
@@ -109,6 +110,19 @@ internal sealed partial class RewardPoolBuilderSession
         _managerTitle.Size = new Vector2(500f, 60f);
         _managerTitle.VerticalAlignment = VerticalAlignment.Center;
         _managerStage.AddChild(_managerTitle);
+        _managerTutorialHint = null;
+        if (!RewardPoolConfig.RewardPoolManagerTutorialSeen)
+        {
+            _managerTutorialHint = CreateLabel(ManagerText(
+                "这里选的是本局可能出现的奖励。开局仍有 11 张主牌，初始额外怪兽是导爆。",
+                "These are possible rewards for this run. You still start with 11 main deck cards and Detonation in the Extra Deck."),
+                20, HorizontalAlignment.Left);
+            _managerTutorialHint.Name = "ManagerTutorialHint";
+            _managerTutorialHint.MouseFilter = MouseFilterEnum.Ignore;
+            _managerTutorialHint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            _managerTutorialHint.AddThemeColorOverride("font_color", new Color("efc478"));
+            _managerStage.AddChild(_managerTutorialHint);
+        }
         _managerCountRow = new HBoxContainer { Name = "ManagerDeckCount" };
         _managerCountRow.AddThemeConstantOverride("separation", 16);
         var countIcon = CreateManagerDeckGlyph(32f);
@@ -430,8 +444,20 @@ internal sealed partial class RewardPoolBuilderSession
         _managerCancelButton.Position = new Vector2(right - 280f, 30f);
         _managerCancelButton.Size = new Vector2(280f, 60f);
         _managerTitle.Size = new Vector2(Math.Max(100f, right - 946f), 60f);
-        _presetScroll.Position = new Vector2(120f, 120f);
-        _presetScroll.Size = new Vector2(Math.Max(260f, width - 205f), 960f);
+        var gridTop = 120f;
+        if (IsValid(_managerTutorialHint))
+        {
+            _managerTutorialHint.Position = new Vector2(120f, 124f);
+            _managerTutorialHint.Size = new Vector2(Math.Max(260f, width - 205f), 52f);
+            gridTop = 180f;
+            if (!RewardPoolConfig.RewardPoolManagerTutorialSeen && _managerTutorialHint.IsVisibleInTree())
+            {
+                RewardPoolConfig.RewardPoolManagerTutorialSeen = true;
+                RewardPoolConfig.SaveTutorialProgress();
+            }
+        }
+        _presetScroll.Position = new Vector2(120f, gridTop);
+        _presetScroll.Size = new Vector2(Math.Max(260f, width - 205f), 1080f - gridTop);
         var columns = Math.Max(1, (int)Math.Floor(_presetScroll.Size.X / 284f));
         var rows = Math.Max(1, (int)Math.Ceiling(_presetTiles.Count / (double)columns));
         var contentHeight = rows * 256f + 136f;

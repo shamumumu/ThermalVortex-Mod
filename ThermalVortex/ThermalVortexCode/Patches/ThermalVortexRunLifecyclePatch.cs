@@ -115,7 +115,6 @@ internal static class ThermalVortexRunLifecycle
         AshBlossomActionNegation.ResetForRunTransition();
         MonsterFieldDamageGuard.ResetForRunTransition();
         ThermalVortexNeowRewardFilterScope.ResetForRunTransition();
-        RaRevivalService.ResetForRunTransition();
         MainFile.Logger.Info($"ThermalVortex run-scoped state cleared reason={reason}");
     }
 

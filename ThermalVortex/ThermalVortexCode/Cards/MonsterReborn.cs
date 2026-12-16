@@ -49,26 +49,28 @@ public class MonsterReborn : MainDeckCard
 
         var combat = owner.Creature.CombatState;
         var combatWasActive = CombatManager.Instance?.IsInProgress == true;
-        var playedNative = await YugiCardActionVfx.PlaySelectedCast(this, play);
-        if (!ReferenceEquals(owner.Creature.CombatState, combat)
-            || (combatWasActive && CombatManager.Instance?.IsInProgress != true))
-            return;
-        if (!playedNative)
+        var effect = MonsterRebornVfx.Begin(this);
+        try
         {
-            await ThermalVortexCombatVfx.PlaySafeAsync(
-                nameof(MonsterRebornVfx),
-                () => MonsterRebornVfx.PlayAsync(owner.Creature));
+            var playedNative = await YugiCardActionVfx.PlaySelectedCast(this, play);
+            if (!ReferenceEquals(owner.Creature.CombatState, combat)
+                || (combatWasActive && CombatManager.Instance?.IsInProgress != true)
+                || !IsCurrentRebornCandidate(owner, selected))
+                return;
+
+            effect?.Release(playedNative);
+            var result = await CardPileCmd.Add(selected, PileType.Hand, CardPilePosition.Top, this, false);
+            if (result.success
+                && ReferenceEquals(result.cardAdded, selected)
+                && CardSelectionHelper.IsCurrentPileCard(owner, selected, PileType.Hand))
+            {
+                selected.SetToFreeThisTurn();
+                effect?.Follow(selected);
+            }
         }
-
-        if (!IsCurrentRebornCandidate(owner, selected))
-            return;
-
-        var result = await CardPileCmd.Add(selected, PileType.Hand, CardPilePosition.Top, this, false);
-        if (result.success
-            && ReferenceEquals(result.cardAdded, selected)
-            && CardSelectionHelper.IsCurrentPileCard(owner, selected, PileType.Hand))
+        finally
         {
-            selected.SetToFreeThisTurn();
+            effect?.FinishSelection();
         }
     }
 

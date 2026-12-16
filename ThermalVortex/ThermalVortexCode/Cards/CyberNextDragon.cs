@@ -1,11 +1,7 @@
 using BaseLib.Utils;
-using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
-using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
-using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.ValueProps;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Powers;
@@ -36,94 +32,56 @@ public class CyberNextDragon : MonsterCard, ICyberMonster, ICyberDevourStats
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             KeywordExplanation("THERMALVORTEX-MATERIAL"),
-            KeywordExplanation("THERMALVORTEX-CYBER_MONSTER"));
+            NativeKeywordExplanation(CardKeyword.Exhaust),
+            CardPreviewExplanation<CyberLarva>(matchSourceUpgrade: false));
     }
 
-    protected override bool IsPlayable
-    {
-        get
-        {
-            var owner = TryGetOwner();
-            if (owner is null)
-                return base.IsPlayable;
+    protected override bool IsPlayable =>
+        base.IsPlayable && (TryGetOwner() is null || CanSummonUsingHandMaterials());
 
-            var materials = NonCyberFieldMonsters();
-            return materials.Count > 0
-                && MonsterFieldService.CanPlaceOnFieldAfterRemoving(this, materials)
-                && IsBasePlayableWithProjectedMaterials(owner, materials);
-        }
-    }
-
-    internal bool CanPlaceOnFieldAfterUsingNonCyberMaterials()
-    {
-        var owner = TryGetOwner();
-        if (owner is null)
-            return MonsterFieldService.CanPlaceOnField(this);
-
-        var materials = NonCyberFieldMonsters();
-        if (materials.Count <= 0)
-            return false;
-
-        return MonsterFieldService.CanPlaceOnFieldAfterRemoving(this, materials);
-    }
-
-    protected override CardLocation GetResultLocationForCardPlay()
-    {
-        var owner = TryGetOwner();
-        if (owner is null)
-            return base.GetResultLocationForCardPlay();
-
-        var materials = NonCyberFieldMonsters();
-        if (!MonsterFieldService.CanPlaceOnFieldAfterRemoving(this, materials))
-            return base.GetResultLocationForCardPlay();
-
-        return GetBaseResultLocationWithProjectedMaterials(owner, materials);
-    }
+    internal bool CanSummonUsingHandMaterials() =>
+        MonsterFieldService.CanPlaceOnField(ChaosPhantomCopyService.ResolveEffectHost(this))
+        && HandMaterials().Any();
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var materials = NonCyberFieldMonsters();
         var host = ChaosPhantomCopyService.ResolveEffectHost(this);
-        if (materials.Count == 0
-            || !MonsterFieldService.CanPlaceOnFieldAfterRemoving(host, materials))
+        var owner = TryGetOwner();
+        if (owner is null || !MonsterFieldService.CanPlaceOnField(host)
+            || !play.IsFirstInSeries && MonsterFieldService.IsFull(owner))
             return;
 
-        _damageMaterialCountSnapshot = materials.Count;
-        _resolvedMaterialCount = materials.Count;
+        var materials = HandMaterials().ToList();
+        if (materials.Count == 0)
+            return;
+
+        var isCombatValid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        var used = 0;
+        // Only a replay needs a second body. The first play (including a
+        // Phantom's copy) already owns a physical slot during material hooks.
+        using (play.IsFirstInSeries ? null : MonsterFieldService.ReserveCapacitySlots(owner))
+        {
+            foreach (var material in materials)
+            {
+                if (!isCombatValid())
+                    return;
+                bool CanPay() => isCombatValid() && !material.HasBeenRemovedFromState
+                    && CardSelectionHelper.IsCurrentPileCard(owner, material, PileType.Hand);
+                if (await MonsterFieldService.TryPayMaterial(ctx, material, PileType.Exhaust, this,
+                    MonsterFieldLeaveReason.Material, CanPay, isCombatValid))
+                    used++;
+            }
+        }
+
+        if (!isCombatValid() || used == 0)
+            return;
+
+        _damageMaterialCountSnapshot = used;
+        _resolvedMaterialCount = used;
         try
         {
-            using (MonsterFieldService.ReserveCapacitySlots(Owner))
-                await MonsterFieldService.UseMaterialsToDiscard(ctx, materials, this);
             await ResolveMonsterSummon(play);
-
-            if (play.Target is not null)
-            {
-                var inheritedAttack = CyberDevourState.GetInheritedAttackContribution(this);
-                if (inheritedAttack > 0)
-                {
-                    var firstAttack = ThermalVortexCombatVfx.CardAttack(
-                        this, play.Target, FormulaDamageUnit + inheritedAttack, 1);
-                    var remainingAttack = _resolvedMaterialCount > 1
-                        ? ThermalVortexCombatVfx.CardAttack(
-                            this, play.Target, FormulaDamageUnit, _resolvedMaterialCount - 1)
-                        : null;
-                    using var mainOutput = remainingAttack is not null
-                        ? CyberWeldingPower.BeginMainAttackOutput(this, firstAttack, remainingAttack)
-                        : null;
-                    await firstAttack.Execute(ctx);
-                    if (remainingAttack is not null)
-                        await remainingAttack.Execute(ctx);
-                }
-                else if (_resolvedMaterialCount > 0)
-                {
-                    await ThermalVortexCombatVfx.CardAttack(
-                            this,
-                            play.Target,
-                            FormulaDamageUnit,
-                            _resolvedMaterialCount)
-                        .Execute(ctx);
-                }
-            }
+            await ReplayMonsterSummonEffect(ctx, play);
         }
         finally
         {
@@ -131,31 +89,37 @@ public class CyberNextDragon : MonsterCard, ICyberMonster, ICyberDevourStats
         }
     }
 
+    internal override async Task ReplayMonsterSummonEffect(PlayerChoiceContext ctx, CardPlay play)
+    {
+        if (play.Target is null || _resolvedMaterialCount <= 0)
+            return;
+
+        var inheritedAttack = CyberDevourState.GetInheritedAttackContribution(this);
+        if (inheritedAttack <= 0)
+        {
+            await ThermalVortexCombatVfx.CardAttack(this, play.Target, FormulaDamageUnit, _resolvedMaterialCount)
+                .Execute(ctx);
+            return;
+        }
+
+        var firstAttack = ThermalVortexCombatVfx.CardAttack(this, play.Target, FormulaDamageUnit + inheritedAttack, 1);
+        var remainingAttack = _resolvedMaterialCount > 1
+            ? ThermalVortexCombatVfx.CardAttack(this, play.Target, FormulaDamageUnit, _resolvedMaterialCount - 1)
+            : null;
+        using var mainOutput = remainingAttack is not null
+            ? CyberWeldingPower.BeginMainAttackOutput(this, firstAttack, remainingAttack)
+            : null;
+        await firstAttack.Execute(ctx);
+        if (remainingAttack is not null)
+            await remainingAttack.Execute(ctx);
+    }
+
     protected override void OnUpgrade() => ConstructedUpgrade();
 
-    private List<CardModel> NonCyberFieldMonsters() =>
-        TryGetOwner() is not { } owner
-            ? []
-            : MonsterFieldService.GetMonsters(owner)
-                .Where(card => !CyberSeries.IsCyberMonster(card))
-                .ToList();
+    private IEnumerable<CardModel> HandMaterials() =>
+        CardSelectionHelper.PileCards(TryGetOwner(), PileType.Hand)
+            .Where(card => card is CyberLarva);
 
-    private bool IsBasePlayableWithProjectedMaterials(
-        Player owner,
-        IReadOnlyCollection<CardModel> materials)
-    {
-        using var capacity = MonsterFieldService.PushTemporaryCapacityBonus(owner, materials.Count);
-        return base.IsPlayable;
-    }
-
-    private CardLocation GetBaseResultLocationWithProjectedMaterials(
-        Player owner,
-        IReadOnlyCollection<CardModel> materials)
-    {
-        using var capacity = MonsterFieldService.PushTemporaryCapacityBonus(owner, materials.Count);
-        return base.GetResultLocationForCardPlay();
-    }
-
-    internal int GetDamageMaterialCount(int? previewMaterialCount = null) =>
-        _damageMaterialCountSnapshot ?? previewMaterialCount ?? NonCyberFieldMonsters().Count;
+    internal int GetDamageMaterialCount() =>
+        _damageMaterialCountSnapshot ?? HandMaterials().Count();
 }

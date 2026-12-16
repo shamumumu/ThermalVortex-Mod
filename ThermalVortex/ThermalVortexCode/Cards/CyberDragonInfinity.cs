@@ -29,7 +29,6 @@ public class CyberDragonInfinity : XyzMonsterCard, ICyberMonster, ICyberDevourSt
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-FUSION_MONSTER"),
             KeywordExplanation("THERMALVORTEX-DEVOUR"),
-            KeywordExplanation("THERMALVORTEX-SANITY", card => card.CurrentUpgradeLevel > 0),
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             CardPreviewExplanation<CyberDragon>(matchSourceUpgrade: false));
     }

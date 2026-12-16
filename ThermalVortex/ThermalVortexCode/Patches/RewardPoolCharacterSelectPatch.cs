@@ -535,7 +535,7 @@ internal static class RewardPoolCharacterSelectUi
         }
     }
 
-    private static NCharacterSelectButton FindThermalCharacterButton(
+    internal static NCharacterSelectButton FindThermalCharacterButton(
         NCharacterSelectScreen screen)
     {
         var container = screen?.GetNodeOrNull<Control>("CharSelectButtons/ButtonContainer");

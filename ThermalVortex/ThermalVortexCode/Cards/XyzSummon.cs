@@ -32,7 +32,7 @@ public class XyzSummon : MainDeckCard
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        var furnace = Owner.GetRelic<ThermalVortexCore>();
+        var furnace = ThermalVortexCore.GetFusionCore(Owner);
         if (furnace is not null)
             await furnace.XyzSummon(ctx, CurrentUpgradeLevel > 0);
     }
@@ -43,7 +43,7 @@ public class XyzSummon : MainDeckCard
     {
         try
         {
-            return Owner?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(Owner);
         }
         catch
         {

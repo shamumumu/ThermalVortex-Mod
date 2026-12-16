@@ -4,7 +4,6 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Modding;
 using ThermalVortex.ThermalVortexCode.Diagnostics;
 using ThermalVortex.ThermalVortexCode.CardInspection;
-using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.RewardPools;
 using ThermalVortex.ThermalVortexCode.Vfx;
 
@@ -23,7 +22,6 @@ public partial class MainFile : Node
         //If you want to use scripts defined in your mod for Godot scenes, uncomment the following line.
         //Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(Assembly.GetExecutingAssembly());
 
-        MonsterFieldPile.Register();
         try
         {
             // Saved pools validate against cards that are registered after mod initialization.

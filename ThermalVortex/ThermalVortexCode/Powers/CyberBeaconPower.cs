@@ -23,11 +23,13 @@ public class CyberBeaconPower : ThermalVortexPower
             return;
 
         Flash();
-        await CyberSeries.GenerateCyberDragon(
+        var dragon = await CyberSeries.GenerateCyberDragon(
             player,
             PileType.Draw,
             this,
             CardPilePosition.Random,
             forceUpgraded: _generateUpgradedDragon);
+        if (dragon?.Pile?.Type == PileType.Draw)
+            Patches.DuelPileVisuals.Signal(player, this);
     }
 }

@@ -32,11 +32,7 @@ public class MulcharmyPurulia : MonsterCard, ICyberCopyableEffectProvider, IMons
         yield return new EnemyActionDrawInheritedEffect(EnemyActionDrawEffectKind.PowerChange);
     }
 
-    public async Task AfterMonsterEnteredFieldResolved(
+    public Task AfterMonsterEnteredFieldResolved(
         PlayerChoiceContext ctx,
-        MonsterFieldEnterEvent enterEvent)
-    {
-        await CommonActions.ApplySelf<MulcharmyPuruliaPower>(ctx, this, 1, false);
-        Owner.Creature.GetPower<MulcharmyPuruliaPower>()?.BindSource(this);
-    }
+        MonsterFieldEnterEvent enterEvent) => CyberDevourState.SynchronizePersistentEffects(ctx, this);
 }

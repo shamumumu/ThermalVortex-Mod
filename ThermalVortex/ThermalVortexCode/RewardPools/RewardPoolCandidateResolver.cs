@@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.CardPools;
 using MegaCrit.Sts2.Core.Runs;
+using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.Character;
 using ThermalVortex.ThermalVortexCode.Relics;
 
@@ -102,7 +103,9 @@ internal static class RewardPoolCandidateResolver
             stableExtra,
             native,
             allowFallbackToAllSelected: includesExtraRequest);
-        var merged = MergeStable(mainResolution.Candidates, extra, nativeColorless);
+        var nativeExtra = stableExtra.Where(card => card is FavoriteContact
+            && native.Any(candidate => candidate.Id == card.Id));
+        var merged = MergeStable(mainResolution.Candidates, extra.Concat(nativeExtra), nativeColorless);
         var tier = merged.Count == 0
             ? RewardPoolCandidateTier.Empty
             : mainResolution.Tier == RewardPoolCandidateTier.Empty
@@ -340,7 +343,7 @@ internal static class RewardPoolCandidateResolver
             return [];
 
         return RewardPoolCatalog
-            .GetExtraCandidates()
+            .GetExtraCandidates(IsMultiplayer(player))
             .Where(card => IsSelectedExtraRewardCandidate(card, core))
             .ToList();
     }
@@ -439,7 +442,7 @@ internal static class RewardPoolCandidateResolver
 
     private static bool IsCatalogExtraCard(CardModel card) =>
         card is not null
-        && RewardPoolCatalog.TryGetExtraRewardCandidate(RewardPoolCatalog.GetId(card), out _);
+        && RewardPoolCatalog.TryGetExtraRewardCandidate(RewardPoolCatalog.GetId(card), out _, multiplayer: true);
 
     private static bool SafelyMatches(Func<CardModel, bool> filter, CardModel card)
     {

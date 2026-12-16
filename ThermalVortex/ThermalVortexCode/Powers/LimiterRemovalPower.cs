@@ -14,7 +14,7 @@ public class LimiterRemovalPower : ThermalVortexPower
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
     {
-        if (combatSide != Owner.Side)
+        if (combatSide != Owner.Side || !creatures.Contains(Owner))
             return;
 
         var player = Owner.Player;

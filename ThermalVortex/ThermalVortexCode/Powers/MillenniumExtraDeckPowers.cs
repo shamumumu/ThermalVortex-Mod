@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -14,13 +15,14 @@ public class ExodiaSummonerPower : ThermalVortexPower, IMillenniumPower, IMonste
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Single;
 
-    // Generate before the normal turn-start draw, so the new monster can be drawn this turn.
-    public override async Task AfterPlayerTurnStartEarly(PlayerChoiceContext ctx, Player player)
+    // Even the early AfterPlayerTurnStart phase runs after the normal draw.
+    public override async Task BeforeHandDraw(Player player, PlayerChoiceContext ctx, ICombatState combatState)
     {
-        if (player?.Creature != Owner)
+        if (player?.Creature is not { IsAlive: true } creature || creature != Owner
+            || !ReferenceEquals(creature.CombatState, combatState))
             return;
 
-        var summoners = MonsterFieldService.GetMonsters(player).OfType<ExodiaSummoner>().ToArray();
+        var summoners = SharedMonsterField.GetMonsters(player).Where(MonsterIdentity.Matches<ExodiaSummoner>).ToArray();
         if (summoners.Length == 0)
         {
             await PowerCmd.Remove(this);
@@ -32,23 +34,25 @@ public class ExodiaSummonerPower : ThermalVortexPower, IMillenniumPower, IMonste
         {
             if (!isValid())
                 return;
-            if (!MonsterFieldService.IsOnField(summoner))
+            if (!MonsterFieldService.IsOnField(summoner) || !SharedMonsterField.Contains(player, summoner.Owner))
                 continue;
 
             var card = MillenniumExtraDeckGeneration.CreateRandomMainRewardMillenniumMonster(player);
             if (card is null)
                 continue;
 
-            if (summoner.CurrentUpgradeLevel > 0 && card.EnergyCost.GetResolved() > 0)
-                card.EnergyCost.AddThisCombat(-1, false);
+            ThermalVortexGeneratedCards.ApplyUpgradeLevel(card, MonsterIdentity.GetUpgradeLevel(summoner));
             Flash();
-            await ThermalVortexCommandCompat.AddGeneratedCardToCombat(card, PileType.Draw, player, CardPilePosition.Random);
+            var result = await ThermalVortexCommandCompat.AddGeneratedCardToCombat(
+                card, PileType.Draw, player, CardPilePosition.Random);
+            if (result.success && result.cardAdded?.Pile is { Type: PileType.Draw } drawPile)
+                drawPile.InvokeCardAddFinished();
         }
     }
 
     public async Task AfterMonsterLeftFieldResolved(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
     {
-        if (!MonsterFieldService.GetMonsters(Owner.Player).OfType<ExodiaSummoner>().Any()
+        if (!SharedMonsterField.GetMonsters(Owner.Player).Any(MonsterIdentity.Matches<ExodiaSummoner>)
             && ReferenceEquals(Owner.GetPower<ExodiaSummonerPower>(), this))
             await PowerCmd.Remove(this);
     }

@@ -20,7 +20,7 @@ public class TrapHole : MainDeckCard
     {
         // Keep the value and the compatible custom Weak hover tip separate.
         // BaseLib's WithPower helper targets an obsolete game API overload.
-        WithVar("Weak", 2, 0);
+        WithVar("Weak", 3, 0);
         WithKeyword(CardKeyword.Exhaust, UpgradeType.Remove);
         WithExplanations(KeywordExplanation("THERMALVORTEX-WEAK"));
     }
@@ -32,7 +32,7 @@ public class TrapHole : MainDeckCard
 
         var action = EnemyActionClassifier.Classify(play.Target.Monster?.NextMove);
         if ((action.Kind & EnemyActionKind.Attack) != 0)
-            await ThermalVortexCommandCompat.ApplyPower<WeakPower>(ctx, play.Target, 2, Owner.Creature, this, false);
+            await ThermalVortexCommandCompat.ApplyPower<WeakPower>(ctx, play.Target, DynamicVars["Weak"].BaseValue, Owner.Creature, this, false);
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();

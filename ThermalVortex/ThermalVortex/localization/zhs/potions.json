@@ -1,0 +1,9 @@
+{
+    "THERMALVORTEX-MILITARY_ORDER_POTION.title": "军令药水",
+    "THERMALVORTEX-MILITARY_ORDER_POTION.description": "任意重排场上怪兽的位置。",
+    "THERMALVORTEX-MILITARY_ORDER_POTION.selectionPrompt": "从左到右，选择第 {Slot} 位的怪兽。",
+    "THERMALVORTEX-CYBER_FINALITY_POTION.title": "电子终焉",
+    "THERMALVORTEX-CYBER_FINALITY_POTION.description": "将所有「电子虫」变为「电子龙」。",
+    "THERMALVORTEX-MILLENNIUM_SEALED_TREASURE.title": "封印千年的宝物",
+    "THERMALVORTEX-MILLENNIUM_SEALED_TREASURE.description": "将 1 张随机被封印千年部件加入你的手牌。"
+}

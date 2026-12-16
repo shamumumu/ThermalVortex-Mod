@@ -103,12 +103,15 @@ public static partial class RewardPoolDraftService
         if (document.RootElement.TryGetProperty("libraryVersion", out _))
         {
             library = document.RootElement.Deserialize<DraftLibrary>(JsonOptions);
+            foreach (var session in library?.Sessions ?? [])
+                UpdateSavedCardIds(session);
             if (!ValidateLibrary(library, out error))
                 return false;
         }
         else
         {
             var oldSession = document.RootElement.Deserialize<DraftPayload>(JsonOptions);
+            UpdateSavedCardIds(oldSession);
             if (!ValidateStructure(oldSession, out error))
                 return false;
             oldSession.Number = 1;
@@ -129,6 +132,31 @@ public static partial class RewardPoolDraftService
                 session.Selected = false;
         }
         return true;
+    }
+
+    private static void UpdateSavedCardIds(DraftPayload session)
+    {
+        if (session?.State is not { } state)
+            return;
+
+        // Keep malformed fields and duplicates visible to the existing validator.
+        // OfferIds also carries package keys, which are not model IDs.
+        static string[] Update(IReadOnlyList<string> ids) =>
+            ids?.Select(RewardPoolCatalog.CurrentCardId).ToArray();
+        static RewardPoolDraftThemeOffer UpdateTheme(RewardPoolDraftThemeOffer offer) =>
+            offer is null ? null : offer with { CardIds = Update(offer.CardIds) };
+
+        session.State = state with
+        {
+            MainCardIds = Update(state.MainCardIds),
+            OfferIds = state.Stage is RewardPoolDraftStage.Main or RewardPoolDraftStage.GenericCards
+                ? Update(state.OfferIds) : state.OfferIds,
+            SelectedGenericCardIds = Update(state.SelectedGenericCardIds),
+            PackageOffers = state.PackageOffers?.Select(UpdateTheme).ToArray(),
+            SelectedPackageOffers = state.SelectedPackageOffers?.Select(UpdateTheme).ToArray(),
+            GenericPackageOffers = state.GenericPackageOffers?.Select(offer =>
+                offer is null ? null : offer with { CardIds = Update(offer.CardIds) }).ToArray()
+        };
     }
 
     private static bool ValidateLibrary(DraftLibrary library, out string error)

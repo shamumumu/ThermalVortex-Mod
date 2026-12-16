@@ -1,4 +1,7 @@
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
@@ -51,13 +54,8 @@ internal sealed class ExtraDeckSelectionProxyScope : IDisposable
         Player player,
         SelectionPurpose purpose)
     {
-        if (player?.RunState is not RunState run || player.GetRelic<ThermalVortexCore>() is not { } core)
-            return null;
-
-        // Eligibility is evaluated exactly once by the native Player command,
-        // including any caller-supplied additional filter.
-        var cards = core.CreateSelectionProxyCards(run);
-        if (cards.Count == 0)
+        if (player?.RunState is not RunState run || player.GetRelic<ThermalVortexCore>() is not { } core
+            || core.OwnedExtraDeckCardCount == 0)
             return null;
 
         if (!Sessions.TryGetValue(player, out var session)
@@ -72,23 +70,14 @@ internal sealed class ExtraDeckSelectionProxyScope : IDisposable
         var scope = new ExtraDeckSelectionProxyScope(session, purpose);
         try
         {
-            foreach (var candidate in cards.OfType<XyzMonsterCard>())
+            for (var index = 0; index < core.OwnedExtraDeckCardCount; index++)
             {
-                var index = candidate.ExtraDeckUpgradeIndex;
                 var identity = core.GetOwnedExtraDeckEntryIdentity(index);
-                if (identity is null)
-                {
-                    candidate.RemoveFromState();
-                    continue;
-                }
-
                 // Reentrant selections for one player share a single original
                 // for each owned entry, keeping every outstanding deck index stable.
-                if (session.Cards.ContainsKey(identity))
-                {
-                    candidate.RemoveFromState();
+                if (identity is null || session.Cards.ContainsKey(identity)
+                    || core.CreateSelectionProxyCard(index) is not { } candidate)
                     continue;
-                }
 
                 candidate.ExtraDeckUpgradeIndex = index;
                 candidate.ExtraDeckEnchantmentIndex = index;
@@ -175,6 +164,9 @@ internal sealed class ExtraDeckSelectionProxyScope : IDisposable
         && registration.Session.IsCurrent
         && registration.Session.RemovalLeases > 0;
 
+    internal static bool IsSelectionProxy(CardModel card) =>
+        card is not null && Registrations.TryGetValue(card, out _);
+
     internal static bool TryGetRemovalTarget(CardModel card, out ThermalVortexCore core, out object identity)
     {
         if (TryGetRegistration(card, out var registration)
@@ -256,6 +248,7 @@ internal sealed class ExtraDeckSelectionProxyScope : IDisposable
                     MainFile.Logger.Info($"ExtraDeck selection proxy cleanup failed card={card.GetType().Name} error={ex}");
                 }
             }
+            Cards.Clear();
         }
     }
 
@@ -268,5 +261,31 @@ internal sealed class ExtraDeckSelectionProxyScope : IDisposable
         internal bool SelectedForUpgrade { get; set; }
         internal bool SelectedForEnchantment { get; set; }
         internal bool SelectedForRemoval { get; set; }
+    }
+}
+
+[HarmonyPatch(typeof(Player), nameof(Player.ToSerializable))]
+internal static class ExtraDeckProxySavePatch
+{
+    [HarmonyTranspiler]
+    private static IEnumerable<CodeInstruction> FilterDeckForSave(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = instructions.ToList();
+        var getDeck = AccessTools.PropertyGetter(typeof(Player), nameof(Player.Deck));
+        var getCards = AccessTools.PropertyGetter(typeof(CardPile), nameof(CardPile.Cards));
+        var index = Enumerable.Range(1, code.Count - 1)
+            .Single(i => code[i - 1].Calls(getDeck) && code[i].Calls(getCards));
+        code[index].opcode = OpCodes.Call;
+        code[index].operand = AccessTools.Method(typeof(ExtraDeckProxySavePatch), nameof(GetPersistentDeckCards));
+        return code;
+    }
+
+    private static IReadOnlyList<CardModel> GetPersistentDeckCards(CardPile deck)
+    {
+        var cards = deck.Cards;
+        // The live deck indices are still needed by any pending native selection.
+        return cards.Any(ExtraDeckSelectionProxyScope.IsSelectionProxy)
+            ? cards.Where(card => !ExtraDeckSelectionProxyScope.IsSelectionProxy(card)).ToArray()
+            : cards;
     }
 }

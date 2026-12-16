@@ -24,6 +24,7 @@ public class InternalCombustion : FirePoleCard
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
+        DuelCombatRayVfx.Coil(this, play.Target);
         await ThermalVortexCombatVfx.CardAttack(this, play, 1).Execute(ctx);
         await ResolveSummon(ctx, play);
     }

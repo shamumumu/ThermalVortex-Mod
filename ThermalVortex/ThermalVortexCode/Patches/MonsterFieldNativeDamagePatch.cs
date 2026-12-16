@@ -40,9 +40,10 @@ internal static class MonsterFieldNativeDamageCallPatch
         {
             var targets = __1 as IReadOnlyList<DamageTargetData> ?? __1.ToList();
             __1 = targets;
-            if (targets.Any(data => MonsterFieldDamageGuard.HasFieldGuard(data.target)))
+            if (EnemyActionDrawResolution.HasAttackObservers
+                || targets.Any(data => MonsterFieldDamageGuard.HasFieldGuard(data.target)))
             {
-                __result = MonsterFieldDamageGuard.GuardNativeDamageAsync(__0, targets, () =>
+                __result = MonsterFieldDamageGuard.ResolveNativeAttackAsync(__0, targets, () =>
                     CreatureCmd.Damage(__0, targets, __2, __3, __4, __5, __6, __7));
                 return false;
             }
@@ -72,9 +73,9 @@ internal static class MonsterFieldNativeDamageResolutionPatch
     private static readonly AsyncLocal<NativeDamageGuardState> PlanningGuard = new();
     private static readonly AsyncLocal<DamageResult> CommittingBlock = new();
 
-    private static readonly Func<IRunState, ICombatState, Creature, decimal, ValueProp, Creature, CardModel, CardPlay,
+    private static readonly Func<IRunState, ICombatState, Creature, decimal, ValueProp, Creature, CardModel, DamagePreviewTiming,
         DamageResults> GetDamageResults = AccessTools.Method(typeof(CreatureCmd), "GetDamageResults")
-        .CreateDelegate<Func<IRunState, ICombatState, Creature, decimal, ValueProp, Creature, CardModel, CardPlay,
+        .CreateDelegate<Func<IRunState, ICombatState, Creature, decimal, ValueProp, Creature, CardModel, DamagePreviewTiming,
             DamageResults>>();
 
     private static readonly Func<IRunState, ICombatState, DamageResults, Task> ApplyDamageResults =
@@ -97,17 +98,20 @@ internal static class MonsterFieldNativeDamageResolutionPatch
     {
         var code = instructions.ToList();
         var afterModifiers = FindCall(code, AccessTools.Method(typeof(Hook), nameof(Hook.AfterModifyingDamageAmount)));
-        var getResults = FindCall(code, GetDamageResults.Method);
+        // Native damage plans the hit VFX, then recalculates after BeforeDamageReceived.
+        // Both reads use the same guard payment. Only the second plan is applied.
+        var getResults = Enumerable.Range(0, code.Count).Where(i => code[i].Calls(GetDamageResults.Method)).ToArray();
         var beforeDamage = FindCall(code, AccessTools.Method(typeof(Hook), nameof(Hook.BeforeDamageReceived)));
         var applyResults = FindCall(code, ApplyDamageResults.Method);
         var afterBreak = FindCall(code, AccessTools.Method(typeof(Hook), nameof(Hook.AfterBlockBroken)));
-        if (!(afterModifiers < getResults && getResults < beforeDamage && beforeDamage < applyResults))
+        if (getResults.Length != 2 || !(afterModifiers < getResults[0] && getResults[0] < beforeDamage
+            && beforeDamage < getResults[1] && getResults[1] < applyResults))
             throw new InvalidOperationException("The native damage loop no longer separates planning and application.");
 
         var arguments = CopyGuardArguments(code, beforeDamage);
         var type = typeof(MonsterFieldNativeDamageResolutionPatch);
         code[afterModifiers].operand = AccessTools.Method(type, nameof(PrepareAfterDamageModifiers));
-        code[getResults].operand = AccessTools.Method(type, nameof(PlanDamage));
+        code[getResults[0]].operand = code[getResults[1]].operand = AccessTools.Method(type, nameof(PlanDamage));
         code[beforeDamage].operand = AccessTools.Method(type, nameof(RunRemainingBeforeDamage));
         code[applyResults].operand = AccessTools.Method(type, nameof(ApplyPlannedDamage));
         code[afterBreak].operand = AccessTools.Method(type, nameof(NotifyRemainingBlockBreak));
@@ -168,10 +172,7 @@ internal static class MonsterFieldNativeDamageResolutionPatch
         await Hook.AfterModifyingDamageAmount(runState, combatState, cardSource, modifiers);
         var guard = MonsterFieldDamageGuard.GetNativeGuard(target);
         if (guard is null)
-        {
-            MonsterFieldDamageGuard.RecordIncomingPlayerAttackDamage(target, dealer, damage);
             return;
-        }
 
         // The native loop now calculates and displays its damage plan before
         // the regular BeforeDamageReceived await. Guarded hits need the hook
@@ -181,10 +182,10 @@ internal static class MonsterFieldNativeDamageResolutionPatch
         if (!MonsterFieldDamageGuard.CanPrepareNativeGuard(guard))
             return;
 
-        MonsterFieldDamageGuard.RecordIncomingPlayerAttackDamage(target, dealer, damage);
+        MonsterFieldDamageGuard.CaptureNativeAttackSegment(target);
         var preBlockDamage = PreviewPreBlockRedirect(runState, combatState, target, damage, props, dealer,
             cardSource, guard);
-        await MonsterFieldDamageGuard.PrepareNativeGuard(guard, preBlockDamage, damage, props);
+        await MonsterFieldDamageGuard.PrepareNativeGuard(guard, preBlockDamage, props);
     }
 
     private static decimal PreviewPreBlockRedirect(
@@ -197,7 +198,7 @@ internal static class MonsterFieldNativeDamageResolutionPatch
             return damage;
 
         var hpLoss = Hook.ModifyHpLost(runState, combatState, target, damage, props, dealer, cardSource,
-            HpLossHookPhase.BeforeWuppy, out var modifiers);
+            DamagePreviewTiming.None, HpLossHookPhase.BeforeWuppy, out var modifiers);
         var preview = receiver.LoseHpInternal(hpLoss, true);
         guard.PreBlockRedirect = new DamageResult(receiver, props)
         {
@@ -213,10 +214,10 @@ internal static class MonsterFieldNativeDamageResolutionPatch
 
     private static DamageResults PlanDamage(
         IRunState runState, ICombatState combatState, Creature target, decimal damage, ValueProp props,
-        Creature dealer, CardModel cardSource, CardPlay cardPlay)
+        Creature dealer, CardModel cardSource, DamagePreviewTiming timing)
     {
         if (MonsterFieldDamageGuard.GetNativeGuard(target) is not { Prepared: true } guard)
-            return GetDamageResults(runState, combatState, target, damage, props, dealer, cardSource, cardPlay);
+            return GetDamageResults(runState, combatState, target, damage, props, dealer, cardSource, timing);
 
         var previous = PlanningGuard.Value;
         DamageResults results;
@@ -224,7 +225,7 @@ internal static class MonsterFieldNativeDamageResolutionPatch
         try
         {
             results = GetDamageResults(runState, combatState, target, guard.PreBlockDamage, props, dealer,
-                cardSource, cardPlay);
+                cardSource, timing);
         }
         finally
         {
@@ -244,12 +245,16 @@ internal static class MonsterFieldNativeDamageResolutionPatch
         return results;
     }
 
-    private static Task RunRemainingBeforeDamage(
+    private static async Task RunRemainingBeforeDamage(
         PlayerChoiceContext context, IRunState runState, ICombatState combatState, Creature target,
-        decimal damage, ValueProp props, Creature dealer, CardModel cardSource) =>
-        MonsterFieldDamageGuard.GetNativeGuard(target)?.BeforeDamageRan == true
-            ? Task.CompletedTask
-            : Hook.BeforeDamageReceived(context, runState, combatState, target, damage, props, dealer, cardSource);
+        decimal damage, ValueProp props, Creature dealer, CardModel cardSource)
+    {
+        if (MonsterFieldDamageGuard.GetNativeGuard(target)?.BeforeDamageRan == true)
+            return;
+
+        await Hook.BeforeDamageReceived(context, runState, combatState, target, damage, props, dealer, cardSource);
+        MonsterFieldDamageGuard.CaptureNativeAttackSegment(target);
+    }
 
     private static async Task ApplyPlannedDamage(IRunState runState, ICombatState combatState, DamageResults results)
     {

@@ -16,7 +16,7 @@ public class CyberWelding : MainDeckCard
 
     public CyberWelding() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
-        WithKeyword(CardKeyword.Exhaust, UpgradeType.Remove);
+        WithKeyword(CardKeyword.Retain, UpgradeType.Add);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
     }
 

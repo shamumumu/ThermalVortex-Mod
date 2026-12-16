@@ -8,12 +8,9 @@ namespace ThermalVortex.ThermalVortexCode.Patches;
 internal static class AliceMonsterCloneQuotaPatch
 {
     [HarmonyPostfix]
-    private static void ResetQuotaForNewMonsterEntity(CardModel __instance, CardModel __result)
+    private static void CopyCombatGrowth(CardModel __instance, CardModel __result)
     {
         if (__result is ThermalVortexCard monster)
-        {
-            monster.ResetAliceSpecialSummonQuota();
             CyberDevourState.CopyForCombatClone(__instance, monster);
-        }
     }
 }

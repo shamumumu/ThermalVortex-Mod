@@ -201,7 +201,7 @@ public sealed class RewardPoolDefinition
             var mainCandidates = RewardPoolCatalog.GetMainRewardCandidates(IsMultiplayerConstruction);
             var mainById = mainCandidates.ToDictionary(RewardPoolCatalog.GetId, StringComparer.Ordinal);
             var allowedMain = requiredMain.Concat(mainById.Keys).ToHashSet(StringComparer.Ordinal);
-            var extraById = RewardPoolCatalog.GetAllExtraRewardCandidates()
+            var extraById = RewardPoolCatalog.GetAllExtraRewardCandidates(IsMultiplayerConstruction)
                 .ToDictionary(RewardPoolCatalog.GetId, StringComparer.Ordinal);
 
             var invalidMain = MainCardIds.FirstOrDefault(id => !allowedMain.Contains(id));
@@ -282,7 +282,7 @@ public sealed class RewardPoolDefinition
     {
         if (string.IsNullOrWhiteSpace(cardId))
             return false;
-        var normalized = cardId.Trim();
+        var normalized = RewardPoolCatalog.CurrentCardId(cardId.Trim());
         return !RewardPoolCatalog.IsRequiredMainCard(normalized)
             && (!IsEnabled || _mainCardIdSet.Contains(normalized));
     }
@@ -292,7 +292,7 @@ public sealed class RewardPoolDefinition
 
     public bool ContainsMainCard(string cardId) =>
         !string.IsNullOrWhiteSpace(cardId)
-        && (!IsEnabled || _mainCardIdSet.Contains(cardId.Trim()));
+        && (!IsEnabled || _mainCardIdSet.Contains(RewardPoolCatalog.CurrentCardId(cardId.Trim())));
 
     public bool ContainsExtra(CardModel card) =>
         card is not null && ContainsExtra(RewardPoolCatalog.GetId(card));
@@ -379,7 +379,7 @@ public sealed class RewardPoolDefinition
         var cards = new List<CardModel>(ExtraCardIds.Count);
         foreach (var id in ExtraCardIds)
         {
-            if (RewardPoolCatalog.TryGetExtraRewardCandidate(id, out var card))
+            if (RewardPoolCatalog.TryGetExtraRewardCandidate(id, out var card, IsMultiplayerConstruction))
                 cards.Add(card);
         }
 

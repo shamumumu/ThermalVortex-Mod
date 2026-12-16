@@ -21,7 +21,9 @@ using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Nodes.Screens.Settings;
 using ThermalVortex.ThermalVortexCode.CardInspection;
 using ThermalVortex.ThermalVortexCode.Cards;
+using ThermalVortex.ThermalVortexCode.CombatTutorial;
 using ThermalVortex.ThermalVortexCode.MonsterField;
+using ThermalVortex.ThermalVortexCode.Vfx;
 using ThermalVortexCharacter = ThermalVortex.ThermalVortexCode.Character.ThermalVortex;
 
 namespace ThermalVortex.ThermalVortexCode.Patches;
@@ -175,7 +177,7 @@ internal static class MonsterFieldUi
         Detach(ui);
 
         var player = state is null ? null : LocalContext.GetMe(state);
-        if (ui is null || player is null || player.Creature is null || !IsThermalVortexPlayer(player))
+        if (ui is null || player is null || player.Creature is null)
         {
             return;
         }
@@ -322,7 +324,11 @@ internal sealed class MonsterFieldUiState : IDisposable
     private readonly Control _effectOverlay;
     private readonly GridContainer _grid;
     private readonly Godot.Timer _refreshTimer;
+    private readonly CombatCardPreviewOverlay _combatPreview;
     private readonly List<PanelContainer> _slots = [];
+    private readonly List<DuelFieldSlot> _duelSlots = [];
+    private readonly DuelFieldBoundary _boundary = new();
+    private readonly DuelFieldMotionVfx _motion = new();
     private readonly List<Control> _contents = [];
     private readonly List<TextureRect> _icons = [];
     private readonly List<Label> _placeholders = [];
@@ -331,6 +337,7 @@ internal sealed class MonsterFieldUiState : IDisposable
     private readonly List<ColorRect> _healthBarBackgrounds = [];
     private readonly List<ColorRect> _healthBarFills = [];
     private readonly List<CardModel> _displayedCards = [];
+    private readonly HashSet<CardModel> _pendingReplays = new(new ReferenceComparer<CardModel>());
     private readonly HashSet<CardModel> _pendingDevourPulses = new(new ReferenceComparer<CardModel>());
 
     private NHoverTipSet _hoverTips;
@@ -339,6 +346,7 @@ internal sealed class MonsterFieldUiState : IDisposable
     private CardModel _dragCard;
     private int _dragIndex = -1;
     private int _lastCapacity = -1;
+    private bool _stageActive;
     private int _lastSlotCount = -1;
     private Vector2 _lastViewportSize = Vector2.Zero;
     private FieldLayout _currentLayout;
@@ -386,6 +394,8 @@ internal sealed class MonsterFieldUiState : IDisposable
             MouseFilter = Control.MouseFilterEnum.Ignore
         };
         _root.AddChild(_grid);
+        _motion.Viewer = _player;
+        _root.AddChild(_motion);
 
         _refreshTimer = new Godot.Timer
         {
@@ -399,11 +409,13 @@ internal sealed class MonsterFieldUiState : IDisposable
 
         _ui.AddChild(_root);
         _ui.AddChild(_effectOverlay);
+        _combatPreview = CombatCardPreviewOverlay.Attach(_ui, _combatRoom, _player, this);
         _pile.ContentsChanged += Refresh;
         MonsterFieldHealthService.Changed += Refresh;
         MonsterFieldService.VisualMutationCompleted += OnVisualMutationCompleted;
         MonsterFieldEventService.MonsterEnteredVisual += OnMonsterEnteredVisual;
         MonsterFieldEventService.MonsterImpactedVisual += OnMonsterImpactedVisual;
+        MonsterSummonEffects.StageReplayVisual += OnStageReplay;
         CyberDevourState.Changed += OnDevourStateChanged;
         if (_screenContext is not null)
             _screenContext.Updated += OnActiveScreenContextUpdated;
@@ -421,6 +433,9 @@ internal sealed class MonsterFieldUiState : IDisposable
         }
 
         _disposed = true;
+        _boundary.Dispose();
+        if (GodotObject.IsInstanceValid(_combatPreview))
+            _combatPreview.Release();
         HideHover();
         CardInspectionService.TryClose(_root);
         foreach (var slot in _slots)
@@ -434,6 +449,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         MonsterFieldService.VisualMutationCompleted -= OnVisualMutationCompleted;
         MonsterFieldEventService.MonsterEnteredVisual -= OnMonsterEnteredVisual;
         MonsterFieldEventService.MonsterImpactedVisual -= OnMonsterImpactedVisual;
+        MonsterSummonEffects.StageReplayVisual -= OnStageReplay;
         CyberDevourState.Changed -= OnDevourStateChanged;
         if (_screenContext is not null)
             _screenContext.Updated -= OnActiveScreenContextUpdated;
@@ -510,7 +526,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         {
             Name = "HealthBarBackground",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Color = new Color(0.02f, 0.01f, 0.01f, 0.88f)
+            Color = new Color(0.04f, 0.03f, 0.06f, 0.98f)
         };
 
         var healthBarFill = new ColorRect
@@ -527,12 +543,16 @@ internal sealed class MonsterFieldUiState : IDisposable
             MouseFilter = Control.MouseFilterEnum.Ignore,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Modulate = Colors.White
+            ClipText = true
         };
         healthLabel.AddThemeFontSizeOverride("font_size", Math.Max(10, (int)Math.Round(slotSize.X * 0.19f)));
-        healthLabel.AddThemeColorOverride("font_shadow_color", new Color(0f, 0f, 0f, 0.9f));
-        healthLabel.AddThemeConstantOverride("shadow_offset_x", 1);
-        healthLabel.AddThemeConstantOverride("shadow_offset_y", 1);
+        healthLabel.AddThemeColorOverride("font_color", new Color(0.98f, 0.94f, 0.86f));
+        healthLabel.AddThemeStyleboxOverride("normal", new StyleBoxFlat
+        {
+            BgColor = new Color(0.08f, 0.06f, 0.10f, 0.98f),
+            BorderColor = new Color(0.52f, 0.41f, 0.32f, 0.68f),
+            BorderWidthTop = 1
+        });
 
         var devourBadge = new Label
         {
@@ -553,7 +573,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         content.AddChild(healthBarBackground);
         content.AddChild(healthLabel);
         content.AddChild(devourBadge);
-        slot.AddChild(content);
+        _duelSlots.Add(new DuelFieldSlot(slot, content, index, slotSize));
 
         _grid.AddChild(slot);
         _slots.Add(slot);
@@ -587,9 +607,10 @@ internal sealed class MonsterFieldUiState : IDisposable
 
     private void OnDevourStateChanged(CardModel card)
     {
-        if (card?.Owner != _player)
+        if (!IsOwnedByPlayer(card))
             return;
 
+        _combatPreview.InvalidateCard(card);
         if (MonsterFieldService.IsOnField(card))
             _pendingDevourPulses.Add(card);
         RequestRefresh(false);
@@ -603,16 +624,58 @@ internal sealed class MonsterFieldUiState : IDisposable
         try
         {
             RequestRefresh(false);
+            _motion.Entered(enterEvent.Card);
             if (!_root.Visible || !GodotObject.IsInstanceValid(_effectOverlay))
                 return;
 
-            PlayMonsterEntryPulse(CaptureEffectSnapshot(enterEvent.Card));
+            var index = FindDisplayedCardIndex(enterEvent.Card);
+            if (index >= 0)
+            {
+                var snapshot = CaptureEffectSnapshot(enterEvent.Card);
+                _duelSlots[index].AnimatePortrait(_icons[index], hit: false);
+                DuelFieldSlot.Enter(_effectOverlay, snapshot.Rect);
+            }
+            else if (DuelFieldSlot.DurationScale() > 0)
+                PlayMonsterEntryPulse(CaptureEffectSnapshot(enterEvent.Card));
         }
         catch (Exception exception)
         {
             MainFile.Logger.Info("Monster field entry VFX failed: " + exception);
         }
     }
+
+    private void OnStageReplay(CardModel card)
+    {
+        if (_disposed || !IsOwnedByPlayer(card) || DuelFieldSlot.DurationScale() <= 0)
+            return;
+
+        // The selection screen may still own focus, or reordering may still
+        // be publishing the new board. Resolve the physical stage after Bind.
+        _pendingReplays.Add(card);
+        RequestRefresh(false);
+    }
+
+    private void FlushReplays()
+    {
+        if (_pendingReplays.Count == 0 || !_root.Visible)
+            return;
+
+        if (_stageActive && GodotObject.IsInstanceValid(_effectOverlay))
+        {
+            foreach (var card in _pendingReplays)
+            {
+                var index = FindDisplayedCardIndex(card);
+                if (index < 0 || !IsCenterSlot(index, _slots.Count))
+                    continue;
+                DuelFieldSlot.Replay(_effectOverlay, CaptureEffectSnapshot(card).Rect);
+                DuelRelicVisuals.Replay(_player.GetRelic<Relics.RadiantStage>(), card);
+            }
+        }
+        _pendingReplays.Clear();
+    }
+
+    private static bool IsCenterSlot(int index, int count) =>
+        count > 0 && (index == (count - 1) / 2 || index == count / 2);
 
     private void OnMonsterImpactedVisual(MonsterFieldImpactEvent impactEvent)
     {
@@ -621,8 +684,19 @@ internal sealed class MonsterFieldUiState : IDisposable
 
         try
         {
-            if (_root.Visible && GodotObject.IsInstanceValid(_effectOverlay))
-                PlayMonsterImpact(CaptureEffectSnapshot(impactEvent.Card), impactEvent);
+            if (_root.Visible && GodotObject.IsInstanceValid(_effectOverlay) && DuelFieldSlot.DurationScale() > 0)
+            {
+                var index = FindDisplayedCardIndex(impactEvent.Card);
+                if (index >= 0)
+                    _duelSlots[index].AnimatePortrait(_icons[index], hit: true);
+                var snapshot = CaptureEffectSnapshot(impactEvent.Card);
+                PlayMonsterImpact(snapshot, impactEvent);
+                // A hidden slot falls back to the player for ordinary feedback.
+                // Never show a wave hitting the player in place of that slot.
+                if (impactEvent.Source is TorrentialTribute && index >= 0
+                    && index < _slots.Count && _currentLayout.Columns > 0)
+                    TorrentialTributeVfx.SplashSlot(_effectOverlay, snapshot.Rect);
+            }
 
             RequestRefresh(false);
         }
@@ -636,7 +710,7 @@ internal sealed class MonsterFieldUiState : IDisposable
     {
         try
         {
-            return card is not null && ReferenceEquals(card.Owner, _player);
+            return card is not null && SharedMonsterField.Contains(_player, card.Owner);
         }
         catch
         {
@@ -767,7 +841,9 @@ internal sealed class MonsterFieldUiState : IDisposable
         }
 
         if (capacity != _lastCapacity
+            || _boundary.HasChanged(_player)
             || slotCount != _lastSlotCount
+            || MonsterSummonEffects.HasActiveStage(_player) != _stageActive
             || CardsChanged(cards))
         {
             RequestRefresh(false);
@@ -788,6 +864,17 @@ internal sealed class MonsterFieldUiState : IDisposable
                           || slotCount != _lastSlotCount
                           || layout != _currentLayout;
         var contentChanged = CardsChanged(cards);
+        var priorPositions = new Dictionary<CardModel, Vector2>(new ReferenceComparer<CardModel>());
+        // Closing a selection also requests a forced layout. Preserve the
+        // last visible slots unless the viewport itself changed.
+        var resized = HasViewportChanged(viewportSize);
+        if (contentChanged && _currentLayout.Columns > 0 && !resized)
+        {
+            // Snapshot by card instance before a layout rebuild deletes the old slots.
+            for (var i = 0; i < _displayedCards.Count && i < _contents.Count; i++)
+                priorPositions[_displayedCards[i]] = _currentLayout.GetSlotRect(i).Position + _contents[i].Position;
+        }
+        _stageActive = MonsterSummonEffects.HasActiveStage(_player);
         var styleChanged = capacity != _lastCapacity;
         var animateAddedSlotFrom = needsLayout
                                    && _lastSlotCount >= 0
@@ -833,24 +920,47 @@ internal sealed class MonsterFieldUiState : IDisposable
             {
                 _icons[i].Texture = null;
                 _icons[i].Modulate = new Color(1f, 1f, 1f, 0f);
-                _placeholders[i].Visible = true;
+                _placeholders[i].Visible = !_duelSlots[i].HasSocket;
                 _healthLabels[i].Visible = false;
                 _healthBarBackgrounds[i].Visible = false;
                 _devourBadges[i].Visible = false;
             }
 
-            ApplySlotStyle(_slots[i], occupied, isPriorityTarget, slotOrdinal);
-            ApplyPlaceholderStyle(_placeholders[i], slotOrdinal);
+            var art = _duelSlots[i];
+            if (!art.HasSocket)
+            {
+                ApplySlotStyle(_slots[i], occupied, isPriorityTarget, slotOrdinal);
+                ApplyPlaceholderStyle(_placeholders[i], slotOrdinal);
+            }
+            art.Refresh(isPriorityTarget, _stageActive && IsCenterSlot(i, slotCount), i >= layout.Columns);
+            art.RefreshIdentity(occupied ? _displayedCards[i] : null, _player, _icons[i]);
+            if (contentChanged)
+            {
+                var delta = occupied && priorPositions.TryGetValue(_displayedCards[i], out var previous)
+                    ? previous - layout.GetSlotRect(i).Position : Vector2.Zero;
+                art.MoveFrom(delta);
+            }
             if (i >= animateAddedSlotFrom)
                 AnimateAddedSlot(_slots[i], layout.SlotSize, slotOrdinal);
         }
 
+        if (needsLayout || contentChanged)
+            _motion.Bind(cards, _contents, layout.GetSlotRect);
         UpdatePosition(viewportSize, layout.RootSize);
+        _boundary.Refresh(_player, _root, _effectOverlay, _slots, capacity, layout.Columns,
+            layout.SlotSize, layout.Gap, forceLayout, resized);
         _lastCapacity = capacity;
         _lastSlotCount = slotCount;
         _lastViewportSize = viewportSize;
         _currentLayout = layout;
+        FlushReplays();
         UpdateSlotInputMode(ShouldAllowSlotInteraction() || ShouldAllowSlotInspection());
+        if ((contentChanged || needsLayout) && _root.IsInsideTree())
+        {
+            var hoveredIndex = FindHoveredSlot(_root.GetViewport().GuiGetHoveredControl());
+            if (hoveredIndex >= 0)
+                ShowHover(_slots[hoveredIndex], hoveredIndex);
+        }
     }
 
     private bool ShouldRemainAttached()
@@ -860,8 +970,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         // a race: a timer/context update can dispose this state before combat
         // reaches IsInProgress, leaving no attachment path for the whole room.
         return GodotObject.IsInstanceValid(_ui)
-               && _player is not null
-               && MonsterFieldUi.IsThermalVortexPlayer(_player);
+               && _player is not null;
     }
 
     private bool IsCombatReadyForDisplay(CombatManager manager)
@@ -936,6 +1045,9 @@ internal sealed class MonsterFieldUiState : IDisposable
             return false;
         }
 
+        if (!MonsterFieldUi.IsThermalVortexPlayer(_player) && MonsterFieldService.GetDisplayMonsters(_player).Count == 0)
+            return false;
+
         if (!_ui.IsVisibleInTree() || manager.IsPaused)
         {
             return false;
@@ -968,6 +1080,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         if (!IsCombatReadyForDisplay(manager)
             || !_ui.IsVisibleInTree()
             || manager.IsPaused
+            || CombatTutorialPanel.IsOpenFor(_ui)
             || _screenContext is null
             || _combatRoom is null
             || !ReferenceEquals(_combatRoom.Ui, _ui))
@@ -992,6 +1105,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         && GodotObject.IsInstanceValid(_root)
         && _root.IsVisibleInTree()
         && ShouldShowInCombatUi()
+        && !CombatTutorialPanel.IsOpenFor(_ui)
         && !CardInspectionService.IsBusy;
 
     private void UpdateSlotInputMode(bool allowInteraction)
@@ -1048,6 +1162,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         }
 
         _slots.Clear();
+        _duelSlots.Clear();
         _contents.Clear();
         _icons.Clear();
         _placeholders.Clear();
@@ -1083,28 +1198,29 @@ internal sealed class MonsterFieldUiState : IDisposable
             _contents[i].Size = slotSize;
 
             _icons[i].Position = new Vector2(inset, inset);
-            _icons[i].CustomMinimumSize = slotSize - new Vector2(inset * 2f, inset * 2f);
-            _icons[i].Size = slotSize - new Vector2(inset * 2f, inset * 2f);
+            var portraitSize = new Vector2(slotSize.X - inset * 2f, slotSize.Y * .73f);
+            _icons[i].CustomMinimumSize = portraitSize;
+            _icons[i].Size = portraitSize;
 
             _placeholders[i].Position = Vector2.Zero;
             _placeholders[i].CustomMinimumSize = slotSize;
             _placeholders[i].Size = slotSize;
             _placeholders[i].AddThemeFontSizeOverride("font_size", Math.Max(22, (int)Math.Round(slotSize.X * 0.42f)));
 
-            var barHeight = Math.Max(7f, slotSize.Y * 0.075f);
-            var barInset = Math.Max(5f, slotSize.X * 0.08f);
-            var barWidth = Math.Max(12f, slotSize.X - barInset * 2f);
-            var barY = slotSize.Y - barHeight - Math.Max(5f, slotSize.Y * 0.055f);
-            _healthBarBackgrounds[i].Position = new Vector2(barInset, barY);
+            var barHeight = Math.Max(3f, slotSize.Y * 0.045f);
+            var barWidth = slotSize.X - inset * 2f;
+            var barY = slotSize.Y - barHeight - inset;
+            _healthBarBackgrounds[i].Position = new Vector2(inset, barY);
             _healthBarBackgrounds[i].CustomMinimumSize = new Vector2(barWidth, barHeight);
             _healthBarBackgrounds[i].Size = new Vector2(barWidth, barHeight);
             _healthBarFills[i].Position = Vector2.Zero;
             _healthBarFills[i].Size = new Vector2(barWidth, barHeight);
 
-            var labelHeight = Math.Max(14f, slotSize.Y * 0.16f);
-            _healthLabels[i].Position = new Vector2(0f, barY - labelHeight + 2f);
-            _healthLabels[i].CustomMinimumSize = new Vector2(slotSize.X, labelHeight);
-            _healthLabels[i].Size = new Vector2(slotSize.X, labelHeight);
+            var labelHeight = Math.Max(14f, slotSize.Y * 0.19f);
+            var labelY = barY - labelHeight;
+            _healthLabels[i].Position = new Vector2(inset, labelY);
+            _healthLabels[i].CustomMinimumSize = new Vector2(barWidth, labelHeight);
+            _healthLabels[i].Size = new Vector2(barWidth, labelHeight);
             _healthLabels[i].AddThemeFontSizeOverride("font_size", Math.Max(10, (int)Math.Round(slotSize.X * 0.19f)));
 
             var badgeHeight = Math.Max(14f, slotSize.Y * 0.17f);
@@ -1356,7 +1472,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         });
         _effectOverlay.AddChild(pulse);
 
-        var tween = pulse.CreateTween();
+        var tween = FieldTween(pulse);
         tween.SetParallel(true);
         tween.TweenProperty(pulse, "scale", new Vector2(1.34f, 1.34f), 0.42d)
             .SetTrans(Tween.TransitionType.Back)
@@ -1381,24 +1497,25 @@ internal sealed class MonsterFieldUiState : IDisposable
             ZIndex = 2
         };
         _effectOverlay.AddChild(impactRoot);
+        DuelFieldSlot.Hit(impactRoot, snapshot.Rect.Size);
 
         var flash = new ColorRect
         {
             Name = "WhiteFlash",
             MouseFilter = Control.MouseFilterEnum.Ignore,
-            Size = snapshot.Rect.Size,
-            Color = new Color(1f, 0.96f, 0.96f, impactEvent.Destroyed ? 0.92f : 0.74f)
+            Size = snapshot.Rect.Size * new Vector2(1, .73f),
+            Color = new Color(1f, 0.96f, 0.96f, impactEvent.Destroyed ? 0.68f : 0.46f)
         };
         impactRoot.AddChild(flash);
 
-        var flashTween = flash.CreateTween();
+        var flashTween = FieldTween(flash);
         flashTween.TweenProperty(flash, "modulate", new Color(1f, 1f, 1f, 0f), 0.20d)
             .SetTrans(Tween.TransitionType.Quad)
             .SetEase(Tween.EaseType.In);
 
         var origin = impactRoot.Position;
         var shakeDistance = Math.Clamp(snapshot.Rect.Size.X * 0.075f, 4f, 9f);
-        var shakeTween = impactRoot.CreateTween();
+        var shakeTween = FieldTween(impactRoot);
         shakeTween.TweenProperty(impactRoot, "position", origin + new Vector2(-shakeDistance, 1f), 0.035d);
         shakeTween.TweenProperty(impactRoot, "position", origin + new Vector2(shakeDistance, -1f), 0.045d);
         shakeTween.TweenProperty(impactRoot, "position", origin + new Vector2(-shakeDistance * 0.55f, 0f), 0.045d);
@@ -1425,7 +1542,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         damageLabel.AddThemeConstantOverride("outline_size", 5);
         impactRoot.AddChild(damageLabel);
 
-        var numberTween = damageLabel.CreateTween();
+        var numberTween = FieldTween(damageLabel);
         numberTween.SetParallel(true);
         numberTween.TweenProperty(damageLabel, "position", damageLabel.Position + new Vector2(0f, -34f), 0.58d)
             .SetTrans(Tween.TransitionType.Cubic)
@@ -1438,7 +1555,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         if (impactEvent.Destroyed)
             AddMonsterDeathBurst(impactRoot, snapshot.Rect.Size, GetSummonSlotColor(snapshot.SlotOrdinal));
 
-        var cleanupTween = impactRoot.CreateTween();
+        var cleanupTween = FieldTween(impactRoot);
         cleanupTween.TweenInterval(impactEvent.Destroyed ? 0.78d : 0.66d);
         cleanupTween.Finished += () => QueueFreeIfValid(impactRoot);
     }
@@ -1464,7 +1581,7 @@ internal sealed class MonsterFieldUiState : IDisposable
             var angle = Mathf.Tau * i / 12f;
             var direction = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
             var distance = Math.Max(slotSize.X, slotSize.Y) * (0.55f + i % 4 * 0.08f);
-            var particleTween = particle.CreateTween();
+            var particleTween = FieldTween(particle);
             particleTween.SetParallel(true);
             particleTween.TweenProperty(particle, "position", particle.Position + direction * distance, 0.56d)
                 .SetTrans(Tween.TransitionType.Cubic)
@@ -1495,9 +1612,12 @@ internal sealed class MonsterFieldUiState : IDisposable
         }
     }
 
+    private static Tween FieldTween(Node node) =>
+        node.CreateTween().SetSpeedScale(DuelFieldSlot.DurationScale() < 1 ? 2f : 1f);
+
     private static void AnimateAddedSlot(PanelContainer slot, Vector2 slotSize, int slotOrdinal)
     {
-        if (slot is null || !GodotObject.IsInstanceValid(slot))
+        if (slot is null || !GodotObject.IsInstanceValid(slot) || DuelFieldSlot.DurationScale() <= 0)
             return;
 
         var color = GetSummonSlotColor(slotOrdinal);
@@ -1506,7 +1626,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         slot.Rotation = slotOrdinal % 2 == 0 ? 0.045f : -0.045f;
         slot.Modulate = new Color(color.R, color.G, color.B, 0.18f);
 
-        var tween = slot.CreateTween();
+        var tween = FieldTween(slot);
         tween.SetParallel(true);
         tween.TweenProperty(slot, "scale", Vector2.One, 0.34d)
             .SetTrans(Tween.TransitionType.Back)
@@ -1545,7 +1665,7 @@ internal sealed class MonsterFieldUiState : IDisposable
 
     private void ApplyHealth(Label label, ColorRect background, ColorRect fill, CardModel card)
     {
-        var health = MonsterFieldHealthService.GetHealth(card);
+        var health = MonsterFieldHealthService.PeekHealth(card);
         if (!health.IsValid)
         {
             label.Visible = false;
@@ -1555,7 +1675,19 @@ internal sealed class MonsterFieldUiState : IDisposable
 
         label.Visible = true;
         background.Visible = true;
-        label.Text = $"{health.CurrentHp}/{health.MaxHp}";
+        var text = $"{health.CurrentHp}/{health.MaxHp}";
+        var box = label.CustomMinimumSize;
+        var available = box - label.GetThemeStylebox("normal").GetMinimumSize() - new Vector2(2f, 0f);
+        var font = label.GetThemeFont("font");
+        var fontSize = Math.Max(10, (int)Math.Round(box.Y * 0.74f));
+        while (fontSize > 1 && (font.GetHeight(fontSize) > available.Y
+                               || font.GetStringSize(text, HorizontalAlignment.Left, -1f, fontSize).X > available.X))
+            fontSize--;
+
+        if (label.GetThemeFontSize("font_size") != fontSize)
+            label.AddThemeFontSizeOverride("font_size", fontSize);
+        label.Text = text;
+        label.Size = box;
 
         var fillRatio = Math.Clamp(health.CurrentHp / (float)Math.Max(1, health.MaxHp), 0f, 1f);
         fill.Size = new Vector2(background.Size.X * fillRatio, background.Size.Y);
@@ -1581,7 +1713,9 @@ internal sealed class MonsterFieldUiState : IDisposable
     private static void AnimateDevourBadge(Label badge)
     {
         badge.Scale = Vector2.One;
-        var tween = badge.CreateTween();
+        if (DuelFieldSlot.DurationScale() <= 0)
+            return;
+        var tween = FieldTween(badge);
         tween.TweenProperty(badge, "scale", new Vector2(1.32f, 1.32f), 0.12d)
             .SetTrans(Tween.TransitionType.Back)
             .SetEase(Tween.EaseType.Out);
@@ -1608,24 +1742,69 @@ internal sealed class MonsterFieldUiState : IDisposable
         Math.Abs(viewportSize.X - _lastViewportSize.X) > 1f
         || Math.Abs(viewportSize.Y - _lastViewportSize.Y) > 1f;
 
+    internal bool HasLiveMonsters => _pile.Cards.Count > 0;
+    internal bool IsSlotDragging => _dragCard is not null;
+
+    internal bool ContainsLiveMonster(CardModel card) => card is not null
+        && _pile.Cards.Contains(card, ReferenceEqualityComparer.Instance);
+
+    internal Rect2 GetVisibleBounds() => _root.IsVisibleInTree() ? _root.GetGlobalRect() : default;
+
+    internal CardModel GetHoveredMonster(Control hovered)
+    {
+        var index = FindHoveredSlot(hovered);
+        return index >= 0 && index < _displayedCards.Count ? _displayedCards[index] : null;
+    }
+
+    private int FindHoveredSlot(Control hovered)
+    {
+        for (Node node = hovered; node is not null && !ReferenceEquals(node, _root); node = node.GetParent())
+        {
+            if (node is not PanelContainer panel)
+                continue;
+            var index = _slots.IndexOf(panel);
+            if (index >= 0)
+                return index;
+        }
+        return -1;
+    }
+
     private void ShowHover(Control owner, int index)
     {
         HideHover();
         if (!ShouldAllowSlotInspection()
             || index < 0
-            || index >= _displayedCards.Count)
+            || index >= _displayedCards.Count
+            || !ContainsLiveMonster(_displayedCards[index]))
         {
             return;
         }
 
+        var source = _displayedCards[index];
+        var peeking = MonsterFieldUi.IsPeekActiveFor(_screenContext.GetCurrentScreen() as Node);
+        if (!peeking && !_combatPreview.CanShowPreview(CombatManager.Instance))
+            return;
+
+        var rendered = peeking ? null : _combatPreview.ShowHoveredMonster(source);
+        var tips = PrimaryCardHoverTips.ForCard(source, MonsterFieldPile.FieldPileType, rendered).ToList();
+        if (peeking)
+            tips.Add(new CardHoverTip(source));
+        if (tips.Count == 0)
+            return;
+
         CardInspectionHoverTips.RegisterTrigger(_root, owner);
-        _hoverTips = NHoverTipSet.CreateAndShow(_root, new CardHoverTip(_displayedCards[index]), HoverTipAlignment.None);
+        _hoverTips = NHoverTipSet.CreateAndShow(_root, tips, HoverTipAlignment.None);
         if (_hoverTips is null)
             return;
 
         var bounds = _root.GetGlobalRect();
-        var offset = new Vector2((bounds.Size.X - _hoverTips.Size.X) * 0.5f, bounds.Size.Y + HoverBelowGap);
-        _hoverTips.SetAlignmentBelow(bounds.Position + offset);
+        var left = bounds.Position.X + (bounds.Size.X - _hoverTips.Size.X) * 0.5f;
+        if (!peeking)
+        {
+            var railEnd = _combatPreview.GetGlobalRect().Position.X + _combatPreview.GetLeftRailBounds().End.X;
+            left = Math.Max(left, railEnd + HoverBelowGap);
+        }
+        _hoverTips.SetAlignmentBelow(new Vector2(left, bounds.End.Y + HoverBelowGap));
         _hoverTips.SetFollowOwner();
     }
 

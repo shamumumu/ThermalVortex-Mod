@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.MonsterField;
+using ThermalVortex.ThermalVortexCode.Patches;
 using ThermalVortex.ThermalVortexCode.Commands;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
@@ -113,8 +114,10 @@ public class RelinquishedControlPower : ThermalVortexPower
         SynchronizeFromEnemy();
     }
 
-    internal static bool HasSharedHealth(CardModel card) =>
-        card is not null && Bindings.TryGetValue(card, out var power) && power.IsControlActive;
+    internal static RelinquishedControlPower GetBinding(CardModel card) =>
+        card is not null && Bindings.TryGetValue(card, out var power) ? power : null;
+
+    internal static bool HasSharedHealth(CardModel card) => GetBinding(card)?.IsControlActive == true;
 
     internal static void ResetBindings()
     {
@@ -285,8 +288,7 @@ public class RelinquishedControlPower : ThermalVortexPower
     internal Task SkipControlledMove(MonsterModel monster)
     {
         Flash();
-        if (monster?.NextMove is not null)
-            monster.MoveStateMachine?.OnMovePerformed(monster.NextMove);
+        InfiniteImpermanenceMonsterMovePatch.AdvanceSkippedMove(monster);
 
         return Task.CompletedTask;
     }

@@ -23,6 +23,7 @@ public class CyberDragon : MonsterCard, ICyberMonster, ICyberDevourStats
     public override string BetaPortraitPath => "cyber_dragon.png".CardImagePath();
     public override int MonsterMaxHp => BaseMaxHp;
     public int CyberAttackContribution => CurrentUpgradeLevel > 0 ? UpgradedDamage : BaseDamage;
+    internal int SummonDamage => DynamicVars.Damage.IntValue + CyberDevourState.GetInheritedAttackContribution(this);
 
     protected override bool IsPlayable
     {
@@ -69,13 +70,18 @@ public class CyberDragon : MonsterCard, ICyberMonster, ICyberDevourStats
         if (_displayedIntrinsicFreeCost == free)
             return;
 
-        // The rules power supplies this conditional modifier at calculation
-        // time. Refreshing the UI must not overwrite another card's modifier.
+        // The cost hook resolves the current field when the game reads this card.
         _displayedIntrinsicFreeCost = free;
         InvokeEnergyCostChanged();
     }
 
     internal bool HasIntrinsicFreeCost => _freeForCombat || CanSpecialSummonForFree(this);
+
+    public override bool TryModifyEnergyCostInCombatLate(CardModel card, decimal cost, out decimal modifiedCost)
+    {
+        modifiedCost = ReferenceEquals(card, this) && HasIntrinsicFreeCost && cost > 0 ? 0 : cost;
+        return modifiedCost != cost;
+    }
 
     internal void SetFreeForCombat()
     {
@@ -89,8 +95,7 @@ public class CyberDragon : MonsterCard, ICyberMonster, ICyberDevourStats
         await ResolveMonsterSummon(play);
         if (play.Target is not null)
         {
-            var damage = DynamicVars.Damage.IntValue + CyberDevourState.GetInheritedAttackContribution(this);
-            await ThermalVortexCombatVfx.CardAttack(this, play.Target, damage, 1)
+            await ThermalVortexCombatVfx.CardAttack(this, play.Target, SummonDamage, 1)
                 .WithHitFx(null, null, null)
                 .WithHitVfxNode(CyberDragonHitVfx.Create)
                 .Execute(ctx);

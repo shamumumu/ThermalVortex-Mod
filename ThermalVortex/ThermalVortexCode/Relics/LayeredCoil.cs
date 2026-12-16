@@ -1,35 +1,39 @@
 using MegaCrit.Sts2.Core.Commands;
-using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
-using ThermalVortex.ThermalVortexCode.Cards;
+using ThermalVortex.ThermalVortexCode.MonsterField;
+using ThermalVortex.ThermalVortexCode.Patches;
 
 namespace ThermalVortex.ThermalVortexCode.Relics;
 
-public class LayeredCoil : ThermalVortexRelic
+public class LayeredCoil : ThermalVortexRelic, IMonsterSummonRelic
 {
-    private bool _triggeredThisTurn;
+    private PlayerCombatState _lastCombat;
+    private int _lastTurn;
+    internal bool IsCharged => _lastCombat is null || !ReferenceEquals(_lastCombat, Owner?.PlayerCombatState)
+        || _lastTurn != _lastCombat.TurnNumber;
 
+    protected override string RelicIconFileName => "layered_coil.png";
+    protected override string RelicIconOutlineFileName => "layered_coil_outline.png";
     public override RelicRarity Rarity => RelicRarity.Uncommon;
 
-    public override async Task AfterCardPlayed(PlayerChoiceContext ctx, CardPlay cardPlay)
+    public override Task AfterCombatEnd(CombatRoom room)
     {
-        if (!_triggeredThisTurn
-            && cardPlay.IsAutoPlay
-            && cardPlay.Card is MonsterCard
-            && cardPlay.Card.Owner == Owner)
-        {
-            _triggeredThisTurn = true;
-            Flash();
-            await CardPileCmd.Draw(ctx, 1, Owner, false);
-        }
+        _lastCombat = null;
+        return Task.CompletedTask;
     }
 
-    public override Task AfterPlayerTurnStart(PlayerChoiceContext ctx, MegaCrit.Sts2.Core.Entities.Players.Player player)
+    async Task IMonsterSummonRelic.AfterMonsterSummoned(PlayerChoiceContext ctx, CardModel card)
     {
-        if (player == Owner)
-            _triggeredThisTurn = false;
-
-        return Task.CompletedTask;
+        if (!IsCharged || Owner.PlayerCombatState is not { } combat)
+            return;
+        _lastCombat = combat;
+        _lastTurn = combat.TurnNumber;
+        Flash();
+        DuelRelicVisuals.Pulse(this);
+        await CardPileCmd.Draw(ctx, 1, Owner, false);
     }
 }

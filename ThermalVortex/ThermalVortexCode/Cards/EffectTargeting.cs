@@ -1,16 +1,14 @@
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
-using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
-using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Hooks;
-using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
@@ -28,6 +26,7 @@ namespace ThermalVortex.ThermalVortexCode.Cards;
 /// </summary>
 internal static class EffectTargeting
 {
+    private const int CombatIdChoice = -1;
     private static readonly AsyncLocal<int> ImmediatePlayEvaluationDepth = new();
 
     internal static bool IsImmediatePlayEvaluation => ImmediatePlayEvaluationDepth.Value > 0;
@@ -40,10 +39,11 @@ internal static class EffectTargeting
     internal static bool CanPlayImmediately(
         Player owner,
         CardModel card,
-        bool excludeFromCardPlayCount = false)
+        bool excludeFromCardPlayCount = false,
+        CardModel replacementSource = null)
     {
         using var immediatePlayEvaluation = EnterImmediatePlayEvaluation();
-        if (owner?.Creature is null
+        if (owner?.Creature is not { IsAlive: true }
             || card is null
             || CombatManager.Instance?.IsOverOrEnding == true)
         {
@@ -54,10 +54,42 @@ internal static class EffectTargeting
             card,
             excludeFromCardPlayCount);
 
+        using var preview = replacementSource is null ? null
+            : MonsterFieldService.ReservePlacement(card, replacementSource);
         var combatState = owner.Creature.CombatState;
         return combatState is not null
+            && !card.Keywords.Contains(CardKeyword.Unplayable)
             && Hook.ShouldPlay(combatState, card, out _, AutoPlayType.Default)
             && HasAvailableAutoPlayTarget(combatState, card);
+    }
+
+    // Only links select an existing card without staging it in another pile.
+    // A card that leaves and returns during targeting is a new selection.
+    internal static async Task<bool> PlayLinkedCard(
+        PlayerChoiceContext ctx, Player owner, CardModel card,
+        Func<Task> prepare = null, Func<bool> canPrepare = null)
+    {
+        if (card is null || card.HasBeenRemovedFromState || !ReferenceEquals(card.Owner, owner)
+            || card.Pile is not { Type: PileType.Hand or PileType.Draw } origin)
+            return false;
+
+        var inCombat = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        var departed = false;
+        void OnRemoved(CardModel removed) => departed |= ReferenceEquals(removed, card);
+        bool IsCurrent() => !departed && inCombat() && !card.HasBeenRemovedFromState
+            && ReferenceEquals(card.Pile, origin)
+            && CardSelectionHelper.IsCurrentPileCard(owner, card, origin.Type);
+
+        origin.CardRemoved += OnRemoved;
+        try
+        {
+            return await PlayImmediately(ctx, owner, card,
+                prepare: prepare, canPrepare: canPrepare, isOperationValid: IsCurrent);
+        }
+        finally
+        {
+            origin.CardRemoved -= OnRemoved;
+        }
     }
 
     /// <summary>
@@ -74,14 +106,18 @@ internal static class EffectTargeting
         Func<bool> canPrepare = null,
         bool excludeFromCardPlayCount = false,
         Func<bool> canExecute = null,
-        Func<bool> isOperationValid = null)
+        Func<bool> isOperationValid = null,
+        Action onAutoPlayStarting = null,
+        CardModel replacementSource = null)
     {
         using var immediatePlayEvaluation = EnterImmediatePlayEvaluation();
         using var countExemption = CardPlayCountExemption.Enter(
             card,
             excludeFromCardPlayCount);
 
-        if (isOperationValid?.Invoke() == false || !CanPlayImmediately(owner, card))
+        // Check the replacement against its source's projected departure, but
+        // never hold its slot while another player can act during targeting.
+        if (isOperationValid?.Invoke() == false || !CanPlayImmediately(owner, card, replacementSource: replacementSource))
             return false;
 
         var target = await ResolveForAutoPlay(ctx, owner, card, preferredTarget, isOperationValid);
@@ -92,13 +128,15 @@ internal static class EffectTargeting
         // combat state, or the selected creature to change. Do not run prepare
         // (which may move cards or alter their costs) for a stale selection.
         if (isOperationValid?.Invoke() == false
-            || !CanPlayImmediately(owner, card)
+            || !CanPlayImmediately(owner, card, replacementSource: replacementSource)
             || !IsResolvedAutoPlayTargetValid(owner.Creature.CombatState, card, target)
             || (canPrepare is not null && !canPrepare()))
         {
             return false;
         }
 
+        using var replacement = replacementSource is null ? null
+            : MonsterFieldService.ReservePlacement(card, replacementSource);
         var history = CombatManager.Instance?.History;
         var finishedBefore = history?.CardPlaysFinished.Count(entry =>
             ReferenceEquals(entry.CardPlay.Card, card)) ?? 0;
@@ -119,6 +157,7 @@ internal static class EffectTargeting
                 return false;
             }
 
+            onAutoPlayStarting?.Invoke();
             await CardCmd.AutoPlay(ctx, card, target, AutoPlayType.Default, false, false);
         }
         finally
@@ -169,7 +208,7 @@ internal static class EffectTargeting
         Creature preferredTarget = null,
         Func<bool> isOperationValid = null)
     {
-        if (owner?.Creature is null || card is null || isOperationValid?.Invoke() == false)
+        if (owner?.Creature is not { IsAlive: true } || card is null || isOperationValid?.Invoke() == false)
             return null;
 
         if (card.TargetType == TargetType.Self)
@@ -178,12 +217,13 @@ internal static class EffectTargeting
         if (!RequiresCreatureChoice(card.TargetType))
             return owner.Creature;
 
-        var candidates = GetValidTargets(owner.Creature.CombatState, card.IsValidTarget);
+        var candidates = GetAutoPlayTargets(owner.Creature.CombatState, card);
         var preferredIndex = FindTargetIndex(candidates, preferredTarget);
         if (preferredIndex >= 0)
             return candidates[preferredIndex];
 
-        return await ChooseTarget(ctx, owner, card.TargetType, candidates, card.IsValidTarget, card, isOperationValid);
+        return await ChooseTarget(ctx, owner, card.TargetType, candidates,
+            creature => IsAutoPlayTarget(card, creature), card, isOperationValid);
     }
 
     internal static async Task<Creature> ChooseEnemy(
@@ -192,7 +232,7 @@ internal static class EffectTargeting
         Creature preferredTarget = null,
         CardModel sourceCard = null)
     {
-        if (owner?.Creature?.CombatState is not { } state)
+        if (owner?.Creature is not { IsAlive: true, CombatState: { } state })
             return null;
 
         var candidates = GetValidTargets(
@@ -211,6 +251,18 @@ internal static class EffectTargeting
             sourceCard);
     }
 
+    internal static Task<Creature> ChooseTeammate(PlayerChoiceContext ctx, Player owner, CardModel sourceCard)
+    {
+        if (owner?.Creature is not { IsAlive: true, CombatState: { } state })
+            return Task.FromResult<Creature>(null);
+
+        bool IsEligible(Creature creature) => MultiplayerCardRules.GetLivingAlly(owner, creature) is not null;
+        var candidates = state.Players.Select(player => player.Creature).Where(IsEligible).ToList();
+        return candidates.Count == 1
+            ? Task.FromResult(candidates[0])
+            : ChooseTarget(ctx, owner, TargetType.AnyAlly, candidates, IsEligible, sourceCard, allowCancel: true);
+    }
+
     private static bool RequiresCreatureChoice(TargetType targetType) =>
         targetType.IsSingleTarget()
         && targetType != TargetType.Self
@@ -218,9 +270,9 @@ internal static class EffectTargeting
 
     private static bool HasAvailableAutoPlayTarget(ICombatState state, CardModel card) =>
         !RequiresCreatureChoice(card.TargetType)
-        || GetValidTargets(state, card.IsValidTarget).Count > 0;
+        || GetAutoPlayTargets(state, card).Count > 0;
 
-    private static bool IsResolvedAutoPlayTargetValid(
+    internal static bool IsResolvedAutoPlayTargetValid(
         ICombatState state,
         CardModel card,
         Creature target)
@@ -231,9 +283,17 @@ internal static class EffectTargeting
         if (!RequiresCreatureChoice(card.TargetType))
             return true;
 
-        return GetValidTargets(state, card.IsValidTarget)
+        return GetAutoPlayTargets(state, card)
             .Any(creature => ReferenceEquals(creature, target));
     }
+
+    private static List<Creature> GetAutoPlayTargets(ICombatState state, CardModel card) =>
+        GetValidTargets(state, creature => IsAutoPlayTarget(card, creature));
+
+    private static bool IsAutoPlayTarget(CardModel card, Creature creature) =>
+        card.IsValidTarget(creature)
+        && (card.TargetType != TargetType.AnyAlly
+            || MultiplayerCardRules.GetLivingAlly(card.Owner, creature) is not null);
 
     private static List<Creature> GetValidTargets(
         ICombatState state,
@@ -255,58 +315,58 @@ internal static class EffectTargeting
         IReadOnlyList<Creature> candidates,
         Func<Creature, bool> isValid,
         CardModel sourceCard,
-        Func<bool> isOperationValid = null)
+        Func<bool> isOperationValid = null,
+        bool allowCancel = false)
     {
-        if (candidates.Count == 0 || isOperationValid?.Invoke() == false)
+        var source = owner.Creature;
+        var combat = source.CombatState;
+        bool IsChoiceActive() => combat is not null && source.IsAlive
+            && ReferenceEquals(source.CombatState, combat)
+            && CombatManager.Instance?.IsOverOrEnding != true
+            && isOperationValid?.Invoke() != false;
+
+        if (candidates.Count == 0 || !IsChoiceActive())
             return null;
 
         if (CardSelectionHelper.IsAutomatedChoiceContext(ctx))
             return candidates[0];
 
-        var runManager = RunManager.Instance;
-        var synchronizer = runManager?.PlayerChoiceSynchronizer;
-        if (ctx is null || synchronizer is null)
-            return candidates[0];
+        if (ctx is null)
+            return null;
 
-        var choiceId = synchronizer.ReserveChoiceId(owner);
-        await ctx.SignalPlayerChoiceBegun(owner, PlayerChoiceOptions.None);
+        CardSelectionHelper.UndoEndTurnForChoice(owner);
+        var result = await SynchronizedPlayerChoice.Request(
+            owner,
+            ctx,
+            async cancellation => PlayerChoiceResult.FromIndexes(await SelectLocalTarget(
+                source, targetType, candidates, isValid, sourceCard, IsChoiceActive, cancellation, allowCancel) is { } id
+                    ? [CombatIdChoice, id]
+                    : []),
+            PlayerChoiceResult.FromIndex(null),
+            "Effect target");
+        List<int> selected;
         try
         {
-            int? selectedIndex;
-            if (ShouldSelectLocally(owner, runManager))
-            {
-                selectedIndex = await SelectLocalTarget(
-                    owner.Creature,
-                    targetType,
-                    candidates,
-                    isValid,
-                    sourceCard,
-                    isOperationValid);
-                synchronizer.SyncLocalChoice(
-                    owner,
-                    choiceId,
-                    PlayerChoiceResult.FromIndex(selectedIndex));
-            }
-            else
-            {
-                var result = await synchronizer.WaitForRemoteChoice(owner, choiceId);
-                selectedIndex = result.AsIndexOrNull();
-            }
-
-            return isOperationValid?.Invoke() != false
-                && IsCurrentlyValid(candidates, selectedIndex, isValid)
-                ? candidates[selectedIndex.Value]
-                : null;
+            selected = result?.AsIndexes();
         }
-        finally
+        catch (InvalidOperationException exception)
         {
-            await ctx.SignalPlayerChoiceEnded();
+            MainFile.Logger.Info($"Effect target choice could not be decoded: {exception.Message}");
+            return null;
         }
-    }
 
-    private static bool ShouldSelectLocally(Player owner, RunManager runManager) =>
-        LocalContext.IsMe(owner)
-        && runManager?.NetService?.Type != NetGameType.Replay;
+        if (!IsChoiceActive())
+            return null;
+
+        var target = selected switch
+        {
+            [CombatIdChoice, var id] => combat.GetCreature(unchecked((uint)id)),
+            [var index] when RunManager.Instance?.NetService?.Type == NetGameType.Replay
+                && index >= 0 && index < candidates.Count => candidates[index],
+            _ => null
+        };
+        return FindTargetIndex(candidates, target) >= 0 && IsCurrentlyValid(target, isValid) ? target : null;
+    }
 
     private static async Task<int?> SelectLocalTarget(
         Creature source,
@@ -314,20 +374,21 @@ internal static class EffectTargeting
         IReadOnlyList<Creature> candidates,
         Func<Creature, bool> isValid,
         CardModel sourceCard,
-        Func<bool> isOperationValid)
+        Func<bool> isOperationValid,
+        CancellationToken cancellation,
+        bool allowCancel)
     {
         while (true)
         {
-            if (isOperationValid?.Invoke() == false)
+            if (isOperationValid?.Invoke() == false || cancellation.IsCancellationRequested)
                 return null;
 
             var (selected, interrupted) = await SelectLocalTargetOnce(
-                source, targetType, candidates, isValid, sourceCard, isOperationValid);
-            if (interrupted)
+                source, targetType, candidates, isValid, sourceCard, isOperationValid, cancellation);
+            if (interrupted || allowCancel && selected is null)
                 return null;
-            var selectedIndex = FindTargetIndex(candidates, selected);
-            if (IsCurrentlyValid(candidates, selectedIndex, isValid))
-                return selectedIndex;
+            if (FindTargetIndex(candidates, selected) >= 0 && IsCurrentlyValid(selected, isValid))
+                return selected.CombatId is { } id ? unchecked((int)id) : null;
 
             if (!candidates.Any(creature => IsCurrentlyValid(creature, isValid))
                 || CombatManager.Instance?.IsOverOrEnding == true)
@@ -348,7 +409,8 @@ internal static class EffectTargeting
         IReadOnlyList<Creature> candidates,
         Func<Creature, bool> isValid,
         CardModel sourceCard,
-        Func<bool> isOperationValid)
+        Func<bool> isOperationValid,
+        CancellationToken cancellation)
     {
         var room = NCombatRoom.Instance;
         if (!IsCurrentTargetingRoom(room) || isOperationValid?.Invoke() == false)
@@ -360,7 +422,7 @@ internal static class EffectTargeting
         // Native FinishTargeting completes its task before clearing the target
         // mode and arrow. A continuation from a previous card/target choice can
         // still be inside that method: cancelling here would SetResult twice.
-        if (!await WaitForTargetingFrame(room, targetManager)
+        if (!await WaitForTargetingFrame(room, targetManager, cancellation)
             || isOperationValid?.Invoke() == false)
             return (null, true);
 
@@ -373,7 +435,7 @@ internal static class EffectTargeting
                 && IsCurrentlyValid(node.Entity, isValid))
             .ToList();
         if (candidateNodes.Count == 0)
-            return (candidates.FirstOrDefault(), false);
+            return (null, true);
 
         var sourceNode = room.CreatureNodes
             .FirstOrDefault(node => ReferenceEquals(node?.Entity, source));
@@ -411,6 +473,7 @@ internal static class EffectTargeting
             interrupted.TrySetResult(true);
             CancelOwnedSelection();
         }
+        void OwnerDied(Creature _) => RoomExiting();
         void TargetingInterrupted()
         {
             // A different selection or a departing manager owns its own cleanup.
@@ -420,6 +483,7 @@ internal static class EffectTargeting
 
         try
         {
+            source.Died += OwnerDied;
             room.TreeExiting += RoomExiting;
             targetManager.TreeExiting += TargetingInterrupted;
             targetManager.CreatureHovered += PreviewHovered;
@@ -448,14 +512,14 @@ internal static class EffectTargeting
 
             // Native _ExitTree does not complete SelectionFinished. Wait for
             // this view's lifetime as well, without reopening a departed view.
-            await Task.WhenAny(selectionTask, interrupted.Task);
+            await Task.WhenAny(selectionTask, interrupted.Task).WaitAsync(cancellation);
             if (interrupted.Task.IsCompleted)
                 return (null, true);
             var selectedNode = await selectionTask;
             // Do not resume material effects or another immediate play from
             // inside native SetResult. Even TargetingEnded fires before native
             // cleanup finishes and would let it overwrite the next selection.
-            if (!await WaitForTargetingFrame(room, targetManager)
+            if (!await WaitForTargetingFrame(room, targetManager, cancellation)
                 || interrupted.Task.IsCompleted)
                 return (null, true);
             // Selection may finish because the combat view was closed. Never
@@ -474,6 +538,7 @@ internal static class EffectTargeting
         }
         finally
         {
+            source.Died -= OwnerDied;
             CancelOwnedSelection();
             if (GodotObject.IsInstanceValid(targetManager))
             {
@@ -492,7 +557,8 @@ internal static class EffectTargeting
 
     private static async Task<bool> WaitForTargetingFrame(
         NCombatRoom room,
-        NTargetManager targetManager)
+        NTargetManager targetManager,
+        CancellationToken cancellation)
     {
         if (!IsCurrentTargetingRoom(room) || !IsCurrentTargetManager(targetManager))
             return false;
@@ -507,7 +573,7 @@ internal static class EffectTargeting
         targetManager.TreeExiting += Exiting;
         try
         {
-            return await completed.Task
+            return await completed.Task.WaitAsync(cancellation)
                 && IsCurrentTargetingRoom(room)
                 && IsCurrentTargetManager(targetManager);
         }
@@ -558,13 +624,6 @@ internal static class EffectTargeting
 
         return -1;
     }
-
-    private static bool IsCurrentlyValid(
-        IReadOnlyList<Creature> candidates,
-        int? index,
-        Func<Creature, bool> isValid) =>
-        index is >= 0 && index < candidates.Count
-        && IsCurrentlyValid(candidates[index.Value], isValid);
 
     private static bool IsCurrentlyValid(Creature creature, Func<Creature, bool> isValid) =>
         creature is not null

@@ -15,7 +15,7 @@ public class GracefulCharity : MainDeckCard
 
     public GracefulCharity() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
-        WithCards(3, 1);
+        WithCards(4, 1);
         WithUpgradeVar("Discard", 2, 3);
     }
 

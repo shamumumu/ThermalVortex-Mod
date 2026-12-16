@@ -1,5 +1,6 @@
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
@@ -44,6 +45,8 @@ internal static class CyberSeries
 {
     private static readonly Dictionary<Player, int> CyberLarvaeGeneratedThisCombat = new(new ReferenceComparer<Player>());
 
+    private static readonly Dictionary<Player, int> CyberDragonsGeneratedThisCombat = new(new ReferenceComparer<Player>());
+
     internal static bool IsCyberMonster(CardModel card) =>
         MonsterIdentity.Matches<ICyberMonster>(card);
 
@@ -58,18 +61,38 @@ internal static class CyberSeries
             ? count
             : 0;
 
+    internal static int GetCyberDragonsGeneratedThisCombat(Player player) =>
+        player is not null ? CyberDragonsGeneratedThisCombat.GetValueOrDefault(player) : 0;
+
+    internal static void RecordGenerated(CardModel card, Player owner)
+    {
+        if (owner?.PlayerCombatState is null)
+            return;
+
+        var counts = card switch
+        {
+            CyberDragon => CyberDragonsGeneratedThisCombat,
+            CyberLarva => CyberLarvaeGeneratedThisCombat,
+            _ => null
+        };
+        if (counts is not null)
+            counts[owner] = counts.GetValueOrDefault(owner) + 1;
+    }
+
     internal static void ResetCombat(Player player)
     {
         if (player is null)
             return;
 
         CyberLarvaeGeneratedThisCombat.Remove(player);
+        CyberDragonsGeneratedThisCombat.Remove(player);
         CyberDevourState.Reset(player);
     }
 
     internal static void ResetAll()
     {
         CyberLarvaeGeneratedThisCombat.Clear();
+        CyberDragonsGeneratedThisCombat.Clear();
         CyberDevourState.ResetAll();
     }
 
@@ -87,7 +110,6 @@ internal static class CyberSeries
             ThermalVortexGeneratedCards.ApplyUpgradeLevel(larva, 1);
 
         await ThermalVortexCommandCompat.AddGeneratedCardToCombat(larva, PileType.Discard, owner, CardPilePosition.Top);
-        CountCyberLarva(owner);
         return larva;
     }
 
@@ -97,9 +119,10 @@ internal static class CyberSeries
         AbstractModel source,
         CardPilePosition position = CardPilePosition.Top,
         bool freeThisCombat = false,
-        bool forceUpgraded = false)
+        bool forceUpgraded = false,
+        bool matchSourceUpgrade = true)
     {
-        var dragon = CreateGeneratedCard<CyberDragon>(owner, source);
+        var dragon = CreateGeneratedCard<CyberDragon>(owner, matchSourceUpgrade ? source : null);
         if (dragon is null)
             return null;
 
@@ -126,14 +149,6 @@ internal static class CyberSeries
         }
     }
 
-    private static void CountCyberLarva(Player owner)
-    {
-        if (owner is null)
-            return;
-
-        CyberLarvaeGeneratedThisCombat.TryGetValue(owner, out var count);
-        CyberLarvaeGeneratedThisCombat[owner] = count + 1;
-    }
 
 }
 
@@ -287,12 +302,10 @@ internal static partial class CyberDevourState
         return baseAttack + GetStoredInheritedAttackContribution(card);
     }
 
-    internal static void Absorb(CardModel devourer, CardModel victim)
+    // Capture the victim while its field HP and temporary form are intact.
+    // Only a committed exhaust authorizes applying this snapshot.
+    internal static void Absorb(CardModel devourer, CyberDevourContribution contribution)
     {
-        if (devourer is null || victim is null || ReferenceEquals(devourer, victim))
-            return;
-
-        var contribution = CaptureDevourContribution(victim);
         var state = GetOrCreate(devourer);
         state.MaxHpBonus += contribution.MaxHp;
         state.CurrentHpBonus += contribution.CurrentHp;
@@ -305,7 +318,7 @@ internal static partial class CyberDevourState
         NotifyChanged(devourer);
     }
 
-    private static CyberDevourContribution CaptureDevourContribution(CardModel victim)
+    internal static CyberDevourContribution CaptureDevourContribution(CardModel victim)
     {
         var maxHpContribution = GetMaxHpContribution(victim);
         var currentHpContribution = GetCurrentHpContribution(victim, maxHpContribution);
@@ -336,22 +349,35 @@ internal static partial class CyberDevourState
         if (host is null || !States.TryGetValue(host, out var state))
             return;
 
+        var owner = host.Owner;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        var sameEntry = MonsterFieldService.CaptureSharedFieldTarget(owner, host);
         using var effectSource = AshBlossomActionNegation.EnterSource(host);
         await SynchronizePersistentEffects(ctx, host);
         foreach (var effect in state.Effects.ToList())
+        {
+            if (!valid() || !sameEntry())
+                return;
             await effect.OnCyberSummoned(ctx, host, source);
+        }
     }
 
-    internal static async Task TriggerUpkeepEffects(PlayerChoiceContext ctx, CardModel host, AbstractModel source)
+    internal static async Task TriggerUpkeepEffects(PlayerChoiceContext ctx, CardModel host, AbstractModel source, Player recipient)
     {
         if (host is null || !States.TryGetValue(host, out var state))
             return;
 
         using var effectSource = AshBlossomActionNegation.EnterSource(host);
-        await SynchronizePersistentEffects(ctx, host);
+        if (ReferenceEquals(host.Owner, recipient))
+            await SynchronizePersistentEffects(ctx, host);
         foreach (var effect in state.Effects.ToList())
-            await effect.OnCyberUpkeep(ctx, host, source);
+            await ResolveUpkeepEffect(ctx, host, source, effect, recipient);
     }
+
+    internal static Task ResolveUpkeepEffect(PlayerChoiceContext ctx, CardModel host, AbstractModel source,
+        ICyberCopyableEffect effect, Player recipient) => effect is CyberUpkeepInheritedEffect { GrantsBlock: true } block
+        ? block.GrantBlock(ctx, host, recipient)
+        : ReferenceEquals(host.Owner, recipient) ? effect.OnCyberUpkeep(ctx, host, source) : Task.CompletedTask;
 
     internal static Task SynchronizePersistentEffects(PlayerChoiceContext ctx, CardModel host)
     {
@@ -379,7 +405,7 @@ internal static partial class CyberDevourState
         IEnumerable<ICyberCopyableEffect> effects,
         Func<bool> isCurrent = null)
     {
-        if (host?.Owner?.Creature is not { } owner || !MonsterFieldService.IsOnField(host)
+        if (host?.Owner?.Creature?.CombatState is not { } combat || !MonsterFieldService.IsOnField(host)
             || isCurrent?.Invoke() == false)
             return;
 
@@ -387,16 +413,39 @@ internal static partial class CyberDevourState
 
         // Reconcile the complete contribution of this host. Repeated upkeep is
         // idempotent, while several devoured copies still contribute separately.
-        var snapshot = effects.ToList();
-        var drawEffects = snapshot.OfType<EnemyActionDrawInheritedEffect>().ToList();
-        await SynchronizeDrawSource<MaxxCPower>(ctx, host, drawEffects.Count(effect => effect.Kind == EnemyActionDrawEffectKind.Any), isCurrent);
-        await SynchronizeDrawSource<MulcharmyFuwalosPower>(ctx, host, drawEffects.Count(effect => effect.Kind == EnemyActionDrawEffectKind.Attack), isCurrent);
-        await SynchronizeDrawSource<MulcharmyPuruliaPower>(ctx, host, drawEffects.Count(effect => effect.Kind == EnemyActionDrawEffectKind.PowerChange), isCurrent);
-        await SynchronizeDrawSource<MulcharmyMeowlsPower>(ctx, host, drawEffects.Count(effect => effect.Kind == EnemyActionDrawEffectKind.Summon), isCurrent);
+        ctx ??= new AutomaticPlayerChoiceContext();
+        var snapshot = effects.ToArray();
+        var drawEffects = snapshot.OfType<EnemyActionDrawInheritedEffect>().ToArray();
+        var contracts = snapshot.OfType<CyberContractBookEffect>().ToArray();
+        foreach (var player in combat.Players)
+        {
+            if (!MonsterFieldService.IsOnField(host) || isCurrent?.Invoke() == false)
+                return;
+
+            var owner = player.Creature;
+            if (!owner.IsAlive)
+                continue;
+
+            var sharesHost = SharedMonsterField.Contains(player, host.Owner);
+            int Count(EnemyActionDrawEffectKind kind) => sharesHost ? drawEffects.Count(effect => effect.Kind == kind) : 0;
+            await SynchronizeDrawSource<MaxxCPower>(ctx, host, owner, Count(EnemyActionDrawEffectKind.Any), isCurrent);
+            await SynchronizeDrawSource<MulcharmyFuwalosPower>(ctx, host, owner, Count(EnemyActionDrawEffectKind.Attack), isCurrent);
+            await SynchronizeDrawSource<MulcharmyPuruliaPower>(ctx, host, owner, Count(EnemyActionDrawEffectKind.PowerChange), isCurrent);
+            await SynchronizeDrawSource<MulcharmyMeowlsPower>(ctx, host, owner, Count(EnemyActionDrawEffectKind.Summon), isCurrent);
+            await SynchronizeContractSource(ctx, host, owner, sharesHost ? contracts : [], isCurrent);
+        }
+
+        if (isCurrent?.Invoke() != false && MonsterFieldService.IsOnField(host)
+            && snapshot.Any(effect => effect is CyberInfinityDevourEffect))
+            await CyberInfinityDevourEffect.EnsurePower(ctx, host);
+    }
+
+    private static async Task SynchronizeContractSource(PlayerChoiceContext ctx, CardModel host, Creature owner,
+        IReadOnlyList<CyberContractBookEffect> contracts, Func<bool> isCurrent)
+    {
         if (isCurrent?.Invoke() == false)
             return;
 
-        var contracts = snapshot.OfType<CyberContractBookEffect>().ToList();
         var contractPower = owner.GetPower<MillenniumContractBookPower>();
         if (contractPower is null && contracts.Count > 0)
         {
@@ -408,30 +457,26 @@ internal static partial class CyberDevourState
                 return;
             }
             owner.GetPower<MillenniumContractBookPower>()?.SetSourceContribution(
-                host, contracts.Count, contracts.Sum(effect => effect.DrawReduction));
+                host, contracts.Count, contracts.Sum(effect => effect.EnergyGain), contracts.Sum(effect => effect.DrawReduction));
         }
         else if (contractPower is not null)
         {
             var change = contractPower.SetSourceContribution(
-                host, contracts.Count, contracts.Sum(effect => effect.DrawReduction));
+                host, contracts.Count, contracts.Sum(effect => effect.EnergyGain), contracts.Sum(effect => effect.DrawReduction));
             await SynchronizePowerAmount(ctx, contractPower, change, host);
         }
 
-        if (isCurrent?.Invoke() == false)
-            return;
-        if (snapshot.Any(effect => effect is CyberInfinityDevourEffect))
-            await CyberInfinityDevourEffect.EnsurePower(ctx, host);
     }
 
     private static async Task SynchronizeDrawSource<TPower>(
         PlayerChoiceContext ctx,
         CardModel host,
+        Creature owner,
         int count,
         Func<bool> isCurrent) where TPower : EnemyActionDrawPower
     {
         if (isCurrent?.Invoke() == false)
             return;
-        var owner = host.Owner.Creature;
         var power = owner.GetPower<TPower>();
         if (power is null)
         {
@@ -857,7 +902,7 @@ internal sealed class CyberInfinityDevourEffect : ICyberCopyableEffect
     internal static async Task EnsurePower(PlayerChoiceContext ctx, CardModel host)
     {
         var owner = host?.Owner?.Creature;
-        if (owner is null || owner.HasPower<CyberDragonInfinityPower>())
+        if (owner is null || !owner.IsAlive || owner.HasPower<CyberDragonInfinityPower>())
             return;
 
         await ThermalVortexCommandCompat.ApplyPower<CyberDragonInfinityPower>(ctx, owner, 1, owner, host, false);
@@ -878,6 +923,14 @@ internal sealed class CyberUpkeepInheritedEffect(CyberUpkeepEffectKind kind, int
 {
     private readonly CyberUpkeepEffectKind _kind = kind;
     private readonly int _amount = Math.Max(0, amount);
+    internal bool GrantsBlock => _kind == CyberUpkeepEffectKind.Block;
+
+    internal async Task GrantBlock(PlayerChoiceContext ctx, CardModel host, Player recipient)
+    {
+        if (_amount > 0 && MonsterFieldService.IsOnField(host) && recipient.Creature is { IsAlive: true } creature
+            && SharedMonsterField.Contains(recipient, host.Owner))
+            await ThermalVortexCommandCompat.GainBlock(creature, _amount, ValueProp.Unpowered, null, false);
+    }
 
     public ICyberCopyableEffect Clone() => new CyberUpkeepInheritedEffect(_kind, _amount);
 
@@ -929,20 +982,19 @@ internal sealed class CyberMaterialDamageEffect(int amount) : ICyberCopyableEffe
     public Task OnCyberSummoned(PlayerChoiceContext ctx, CardModel host, AbstractModel source) => Task.CompletedTask;
     public Task OnCyberUpkeep(PlayerChoiceContext ctx, CardModel host, AbstractModel source) => Task.CompletedTask;
 
-    public async Task OnCyberLeavingField(PlayerChoiceContext ctx, CardModel host, MonsterFieldLeaveEvent leaveEvent)
+    public Task OnCyberLeavingField(PlayerChoiceContext ctx, CardModel host, MonsterFieldLeaveEvent leaveEvent)
     {
         if (!leaveEvent.WasUsedAsMaterial || _amount <= 0)
-            return;
+            return Task.CompletedTask;
 
-        var target = await EffectTargeting.ChooseEnemy(ctx, host.Owner);
-        if (target is not null)
-            await ThermalVortexCombatVfx.EffectDamageAsync(
-                ctx,
-                target,
-                _amount,
-                ValueProp.Unpowered,
-                host.Owner.Creature,
-                host);
+        var player = host.Owner;
+        return MonsterSummonEffects.RegisterMaterialEffect(ctx, host, async () =>
+        {
+            var target = await EffectTargeting.ChooseEnemy(ctx, player);
+            if (target is not null)
+                await ThermalVortexCombatVfx.EffectDamageAsync(
+                    ctx, target, _amount, ValueProp.Unpowered, player.Creature, host);
+        });
     }
 }
 
@@ -960,20 +1012,22 @@ internal sealed class CyberFaraPersistenceEffect : ICyberCopyableEffect
     public async Task OnCyberLeftFieldResolved(PlayerChoiceContext ctx, CardModel host, MonsterFieldLeaveEvent leaveEvent)
     {
         if (leaveEvent.WasUsedAsMaterial)
-            await MonsterFieldService.SpecialSummon(ctx, host, leaveEvent.Source ?? host);
+            await MonsterSummonEffects.ReSummonMaterial(ctx, host, leaveEvent.Source ?? host);
     }
 }
 
-internal sealed class CyberContractBookEffect(int drawReduction) : ICyberCopyableEffect
+internal sealed class CyberContractBookEffect(int energyGain, int drawReduction) : ICyberCopyableEffect
 {
     private readonly int _drawReduction = Math.Max(0, drawReduction);
     internal int DrawReduction => _drawReduction;
+    internal int EnergyGain => energyGain;
 
-    public ICyberCopyableEffect Clone() => new CyberContractBookEffect(_drawReduction);
+    public ICyberCopyableEffect Clone() => new CyberContractBookEffect(EnergyGain, _drawReduction);
 
     public string GetDevourDisplayText()
     {
         var loc = new LocString("static_hover_tips", "THERMALVORTEX_DEVOUR_STATUS.contractBook");
+        loc.Add("EnergyGain", EnergyGain);
         loc.Add("DrawReduction", _drawReduction);
         return loc.GetFormattedText();
     }

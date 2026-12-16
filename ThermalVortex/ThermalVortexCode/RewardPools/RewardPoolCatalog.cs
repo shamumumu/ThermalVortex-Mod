@@ -107,7 +107,7 @@ public static class RewardPoolCatalog
     {
         card = null;
         return !string.IsNullOrWhiteSpace(cardId)
-            && GetMainCatalog(multiplayer).RewardById.TryGetValue(cardId.Trim(), out card);
+            && GetMainCatalog(multiplayer).RewardById.TryGetValue(CurrentCardId(cardId.Trim()), out card);
     }
 
     public static CardModel GetMainRewardCandidate(string cardId) =>
@@ -123,7 +123,7 @@ public static class RewardPoolCatalog
     {
         card = null;
         return !string.IsNullOrWhiteSpace(cardId)
-            && GetMainCatalog().BuildById.TryGetValue(cardId.Trim(), out card);
+            && GetMainCatalog().BuildById.TryGetValue(CurrentCardId(cardId.Trim()), out card);
     }
 
     public static CardModel GetMainBuildCandidate(string cardId) =>
@@ -131,7 +131,7 @@ public static class RewardPoolCatalog
 
     public static CardModel GetMainBuildCandidate(string cardId, bool multiplayer) =>
         !string.IsNullOrWhiteSpace(cardId)
-            && GetMainCatalog(multiplayer).BuildById.TryGetValue(cardId.Trim(), out var card) ? card : null;
+            && GetMainCatalog(multiplayer).BuildById.TryGetValue(CurrentCardId(cardId.Trim()), out var card) ? card : null;
 
     public static bool TryGetMainCardOrigin(CardModel card, out RewardPoolCardOrigin origin)
     {
@@ -145,9 +145,10 @@ public static class RewardPoolCatalog
     public static bool TryGetMainCardOrigin(string cardId, out RewardPoolCardOrigin origin)
     {
         origin = default;
-        return !string.IsNullOrWhiteSpace(cardId)
-            && (GetMainCatalog().OriginById.TryGetValue(cardId.Trim(), out origin)
-                || GetMainCatalog(true).OriginById.TryGetValue(cardId.Trim(), out origin));
+        var id = CurrentCardId(cardId?.Trim());
+        return !string.IsNullOrWhiteSpace(id)
+            && (GetMainCatalog().OriginById.TryGetValue(id, out origin)
+                || GetMainCatalog(true).OriginById.TryGetValue(id, out origin));
     }
 
     public static bool DefinitionContainsOrigin(
@@ -159,10 +160,10 @@ public static class RewardPoolCatalog
     /// Returns the 16 freely selectable extra-deck candidates. The required
     /// Detonation slot is deliberately absent.
     /// </summary>
-    public static IReadOnlyList<CardModel> GetExtraCandidates()
+    public static IReadOnlyList<CardModel> GetExtraCandidates(bool multiplayer = false)
     {
         var required = RequiredExtraCardIds.ToHashSet(StringComparer.Ordinal);
-        return GetAllExtraRewardCandidates()
+        return GetAllExtraRewardCandidates(multiplayer)
             .Where(card => !required.Contains(GetId(card)))
             .ToArray();
     }
@@ -170,8 +171,11 @@ public static class RewardPoolCatalog
     /// <summary>
     /// Returns all 17 extra-deck construction entries in their historical order.
     /// </summary>
-    public static IReadOnlyList<CardModel> GetAllExtraRewardCandidates()
+    public static IReadOnlyList<CardModel> GetAllExtraRewardCandidates(bool multiplayer = false)
     {
+        if (multiplayer)
+            return [.. GetAllExtraRewardCandidates(), ModelDb.Card<FavoriteContact>()];
+
         lock (CacheLock)
         {
             return _extraCandidates ??= Array.AsReadOnly<CardModel>(
@@ -200,13 +204,13 @@ public static class RewardPoolCatalog
     public static IReadOnlyList<CardModel> GetSelectableExtraCandidates() =>
         GetExtraCandidates();
 
-    public static bool TryGetExtraRewardCandidate(string cardId, out CardModel card)
+    public static bool TryGetExtraRewardCandidate(string cardId, out CardModel card, bool multiplayer = false)
     {
         card = null;
         if (string.IsNullOrWhiteSpace(cardId))
             return false;
 
-        card = GetAllExtraRewardCandidates()
+        card = GetAllExtraRewardCandidates(multiplayer)
             .FirstOrDefault(candidate => string.Equals(GetId(candidate), cardId.Trim(), StringComparison.Ordinal));
         return card is not null;
     }
@@ -395,8 +399,13 @@ public static class RewardPoolCatalog
     internal static string GetId(CardModel card) =>
         card?.Id?.ToString() ?? string.Empty;
 
+    // Mirrors SharedMigrationHelper.v110Renames. Native migrations do not traverse
+    // our embedded catalog, local files or the JSON string stored on the relic.
+    internal static string CurrentCardId(string id) =>
+        id == "CARD.SCARE" ? "CARD.SIDESTEP" : id;
+
     internal static IReadOnlyList<string> NormalizeIds(IEnumerable<string> ids) =>
-        ids?.Select(id => id?.Trim() ?? string.Empty).ToArray() ?? [];
+        ids?.Select(id => CurrentCardId(id?.Trim()) ?? string.Empty).ToArray() ?? [];
 
     private static MainCatalog GetMainCatalog(bool multiplayer = false)
     {

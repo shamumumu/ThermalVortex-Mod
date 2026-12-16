@@ -23,11 +23,12 @@ public class TorrentialTribute : MainDeckCard
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
+        TorrentialTributeVfx.Launch(Owner);
         await ThermalVortexCombatVfx.CardAttack(this, play, 1).Execute(ctx);
 
         await MonsterFieldHealthService.DamageMonsters(
             ctx,
-            MonsterFieldService.GetMonsters(Owner),
+            SharedMonsterField.GetMonsters(Owner),
             CurrentUpgradeLevel > 0 ? 16 : 12,
             this,
             MonsterFieldLeaveReason.BattleDestroyed);

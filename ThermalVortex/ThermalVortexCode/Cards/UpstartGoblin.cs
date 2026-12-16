@@ -16,7 +16,7 @@ public class UpstartGoblin : MainDeckCard
     public UpstartGoblin() : base(0, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
         WithCards(2, 1);
-        WithUpgradeVar("Heal", 20, 30);
+        WithUpgradeVar("Heal", 10, 15);
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)

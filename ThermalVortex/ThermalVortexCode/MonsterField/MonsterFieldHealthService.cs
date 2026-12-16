@@ -1,3 +1,4 @@
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
@@ -16,35 +17,29 @@ internal static class MonsterFieldHealthService
     // changing the life with which the original monster normally returns.
     private static readonly Dictionary<CardModel, int> CopyMaxHpAdjustment = new(new ReferenceComparer<CardModel>());
     private static readonly Dictionary<CardModel, CopyMaxHpTransfer> PendingCopyMaxHpTransfers = new(new ReferenceComparer<CardModel>());
-    private static readonly HashSet<CardModel> ZeroHealthProtected = new(new ReferenceComparer<CardModel>());
-    private static readonly HashSet<CardPile> AttachedPiles = new(new ReferenceComparer<CardPile>());
+    private static readonly Dictionary<CardModel, HashSet<DarkDuelPower>> ZeroHealthProtection =
+        new(new ReferenceComparer<CardModel>());
 
     internal static event Action Changed;
 
     internal static void ResetAll()
     {
-        PhoenixRevivalSnapshot.ResetAll();
         RelinquishedControlPower.ResetBindings();
-        var changed = Health.Count > 0 || ZeroHealthProtected.Count > 0;
-        foreach (var card in Health.Keys)
-            TryGetOwner(card)?.Creature?.GetPower<DarkDuelPower>()?.ForgetMonster(card);
+        var changed = Health.Count > 0 || ZeroHealthProtection.Count > 0;
+        foreach (var card in ZeroHealthProtection.Keys.ToArray())
+            ForgetZeroHealthProtection(card);
         Health.Clear();
         CopyMaxHpAdjustment.Clear();
         PendingCopyMaxHpTransfers.Clear();
-        ZeroHealthProtected.Clear();
-        AttachedPiles.Clear();
         if (changed)
             Changed?.Invoke();
     }
 
     internal static void Attach(Player player, CardPile pile)
     {
-        if (player is null || pile is null || !AttachedPiles.Add(pile))
-            return;
-
         pile.CardAdded += card =>
         {
-            if (!MonsterFieldService.IsFieldMonster(card))
+            if (!MonsterFieldService.IsFieldMonster(card) || MonsterFieldService.IsTransferringFieldControl(card))
                 return;
 
             ForgetCopyMaxHp(card);
@@ -58,7 +53,7 @@ internal static class MonsterFieldHealthService
         Sync(player, pile.Cards.Where(MonsterFieldService.IsFieldMonster).ToList());
     }
 
-    internal static void Sync(Player player, IReadOnlyList<CardModel> fieldCards)
+    private static void Sync(Player player, IReadOnlyList<CardModel> fieldCards)
     {
         if (player is null)
             return;
@@ -78,26 +73,10 @@ internal static class MonsterFieldHealthService
         }
     }
 
-    internal static MonsterFieldHealth GetHealth(CardModel card)
-    {
-        if (card is null)
-            return default;
-
-        Initialize(card, false);
-        return Health.TryGetValue(card, out var health)
+    internal static MonsterFieldHealth PeekHealth(CardModel card) =>
+        card is not null && Health.TryGetValue(card, out var health)
             ? new MonsterFieldHealth(health.CurrentHp, health.MaxHp)
             : default;
-    }
-
-    internal static MonsterFieldHealth PeekHealth(CardModel card)
-    {
-        if (card is null)
-            return default;
-
-        return Health.TryGetValue(card, out var health)
-            ? new MonsterFieldHealth(health.CurrentHp, health.MaxHp)
-            : GetHealth(card);
-    }
 
     internal static bool HasHealth(CardModel card) => card is not null && Health.ContainsKey(card);
 
@@ -205,53 +184,94 @@ internal static class MonsterFieldHealthService
 
     private static bool ForgetZeroHealthProtection(CardModel card)
     {
-        TryGetOwner(card)?.Creature?.GetPower<DarkDuelPower>()?.ForgetMonster(card);
-        return ZeroHealthProtected.Remove(card);
+        if (card is null || !ZeroHealthProtection.Remove(card, out var providers))
+            return false;
+
+        foreach (var provider in providers)
+            provider.ForgetMonster(card);
+        return true;
     }
 
     private static void UpdateZeroHealthProtection(CardModel card, int previousHp, int currentHp)
     {
-        var power = TryGetOwner(card)?.Creature?.GetPower<DarkDuelPower>();
-        if (power?.UpdateZeroHealthProtection(card, previousHp, currentHp) == true)
-            ZeroHealthProtected.Add(card);
-        else
-            ZeroHealthProtected.Remove(card);
+        if (currentHp > 0 || !MonsterFieldService.IsOnField(card))
+        {
+            ForgetZeroHealthProtection(card);
+            return;
+        }
+
+        if (previousHp <= 0)
+            return;
+
+        var providers = SharedMonsterField.GetMembers(TryGetOwner(card))
+            .Where(member => member.Creature?.IsAlive == true)
+            .Select(member => member.Creature.GetPower<DarkDuelPower>())
+            .Where(power => power?.TryProtectMonster(card) == true)
+            .ToHashSet(new ReferenceComparer<DarkDuelPower>());
+        if (providers.Count > 0)
+            ZeroHealthProtection[card] = providers;
     }
 
     internal static bool IsZeroHealthProtected(CardModel card) =>
-        card is not null && ZeroHealthProtected.Contains(card);
+        card is not null && ZeroHealthProtection.ContainsKey(card);
 
-    internal static async Task ExpireZeroHealthProtection(
+    internal static Task ExpireZeroHealthProtection(
         PlayerChoiceContext ctx,
         IEnumerable<CardModel> protectedCards,
-        AbstractModel source)
+        DarkDuelPower source)
     {
-        var snapshot = protectedCards?
-            .Where(card => card is not null)
-            .Distinct(new ReferenceComparer<CardModel>())
-            .ToList() ?? [];
-        if (snapshot.Count == 0)
+        var expired = protectedCards.Where(card => RemoveProtectionProvider(card, source)).ToArray();
+        return ResolveExpiredProtection(ctx, expired, source);
+    }
+
+    // A transfer can leave an existing protection in the same shared group.
+    // It cannot grant a fresh expiry to a monster that was already at zero.
+    internal static Task ReconcileZeroHealthProtection(PlayerChoiceContext ctx, CardModel card)
+    {
+        if (!ZeroHealthProtection.TryGetValue(card, out var providers))
+            return Task.CompletedTask;
+
+        foreach (var source in providers.Where(power => !power.ProtectsCurrentBoard(card)).ToArray())
+            if (RemoveProtectionProvider(card, source))
+                return ResolveExpiredProtection(ctx, [card], source);
+        return Task.CompletedTask;
+    }
+
+    internal static async Task ExpireDeadPlayerProtections(PlayerChoiceContext ctx, Player player)
+    {
+        var providers = ZeroHealthProtection.Values.SelectMany(sources => sources)
+            .Where(source => ReferenceEquals(source.Owner, player.Creature))
+            .Distinct(new ReferenceComparer<DarkDuelPower>()).ToArray();
+        foreach (var provider in providers)
+            await provider.ExpireAllProtection(ctx);
+    }
+
+    private static bool RemoveProtectionProvider(CardModel card, DarkDuelPower source)
+    {
+        if (!ZeroHealthProtection.TryGetValue(card, out var providers) || !providers.Remove(source))
+            return false;
+
+        source.ForgetMonster(card);
+        return providers.Count == 0 && ZeroHealthProtection.Remove(card);
+    }
+
+    private static async Task ResolveExpiredProtection(
+        PlayerChoiceContext ctx,
+        IReadOnlyList<CardModel> cards,
+        DarkDuelPower source)
+    {
+        if (cards.Count == 0 || CombatManager.Instance is not { IsInProgress: true, IsOverOrEnding: false })
             return;
 
-        var expired = CaptureFieldHealth(snapshot)
-            .Where(target => ZeroHealthProtected.Contains(target.Card))
-            .Where(target => target.Health.CurrentHp <= 0)
-            .ToList();
-
-        var changed = false;
-        foreach (var card in snapshot)
-            changed |= ZeroHealthProtected.Remove(card);
-
+        var expired = CaptureFieldHealth(cards).Where(IsDestroyedFieldHealth).ToList();
         foreach (var target in expired)
         {
-            if (IsCurrentFieldHealth(target))
+            if (IsDestroyedFieldHealth(target))
                 await RelinquishedControlPower.ResolveSharedDeath(target.Card, fieldDeathIsQueued: true);
         }
 
         await SendDestroyedToDiscard(ctx, expired, source, MonsterFieldLeaveReason.BattleDestroyed);
-
-        if (changed)
-            Changed?.Invoke();
+        Changed?.Invoke();
     }
 
     internal static void Heal(CardModel card, int amount)
@@ -320,6 +340,7 @@ internal static class MonsterFieldHealthService
         if (targets.Count == 0)
             return;
 
+        await using var boardChange = MonsterSummonEffects.BeginBoardChange(targets[0].Card.Owner?.Creature.CombatState, ctx);
         foreach (var target in targets)
             ForgetZeroHealthProtection(target.Card);
 
@@ -330,32 +351,31 @@ internal static class MonsterFieldHealthService
             card => byCard.TryGetValue(card, out var target) && IsCurrentFieldHealth(target));
     }
 
-    internal static async Task EnforceCapacity(
+    internal static Task EnforceCapacity(
         PlayerChoiceContext ctx,
         Player player,
         AbstractModel source,
         MonsterFieldLeaveReason reason = MonsterFieldLeaveReason.BattleDestroyed)
     {
         if (player is null)
-            return;
+            return Task.CompletedTask;
 
-        var overflow = MonsterFieldService.Count(player) - MonsterFieldService.GetCapacity(player);
+        // A nested capacity loss (e.g. Electrode playing Sinking Land) can
+        // precede the native result-pile move of its summoner.
+        MonsterSummonEffects.TrackCapacityChange(player, source, reason);
+        return EnforceCommittedCapacity(ctx, player, source, reason);
+    }
+
+    internal static async Task EnforceCommittedCapacity(
+        PlayerChoiceContext ctx, Player player, AbstractModel source, MonsterFieldLeaveReason reason)
+    {
+        var monsters = SharedMonsterField.GetMonsters(player);
+        var overflow = monsters.Count - MonsterFieldService.GetDisplayCapacity(player);
         if (overflow > 0)
-            await DestroyRightmost(ctx, player, overflow, source, reason);
+            await DestroyMonsters(ctx, monsters.Reverse().Take(overflow), source, reason);
     }
 
     internal static async Task<int> AbsorbAttackDamage(
-        PlayerChoiceContext ctx,
-        Player player,
-        decimal incomingDamage,
-        AbstractModel source)
-    {
-        var result = await AbsorbAttackDamageDetailed(ctx, player, incomingDamage, source);
-        result.DestroyedPhoenix?.Dispose();
-        return result.RemainingDamage;
-    }
-
-    internal static async Task<MonsterFieldAttackDamageResult> AbsorbAttackDamageDetailed(
         PlayerChoiceContext ctx,
         Player player,
         decimal incomingDamage,
@@ -368,10 +388,13 @@ internal static class MonsterFieldHealthService
         var originalDamage = remaining;
         var totalAbsorbed = 0;
         var destroyed = new List<FieldHealthTarget>();
-        var monsters = CaptureFieldHealth(MonsterFieldService.GetMonsters(player)
+        var monsters = CaptureFieldHealth(SharedMonsterField.GetMonsters(player)
             .Reverse()
             .Where(MonsterFieldService.CanBeAttackTarget));
-        var preserveAtOne = player.Creature?.HasPower<SharedFatePower>() == true;
+        await using var boardChange = MonsterSummonEffects.BeginHit(player.Creature.CombatState, ctx);
+        var preserveAtOne = SharedMonsterField.GetMembers(player).Any(member =>
+            member.Creature is { IsAlive: true } creature && creature.HasPower<SharedFatePower>());
+        DuelThreadOrigin? previousHit = null;
         for (var index = 0; index < monsters.Count; index++)
         {
             if (remaining <= 0)
@@ -389,7 +412,16 @@ internal static class MonsterFieldHealthService
             if (availableHp <= 0)
                 continue;
 
+            var hit = preserveAtOne ? DuelFieldMotionVfx.Capture(target.Card) : null;
             var absorbed = await ApplyHealthLoss(target, Math.Min(remaining, availableHp), source);
+            if (absorbed > 0 && totalAbsorbed == 0 && source is MonsterModel)
+                DuelCombatRayVfx.Redirect(player.Creature, target.Card);
+            if (absorbed > 0 && hit is { } actual)
+            {
+                if (previousHit is { } previous)
+                    DuelFieldThreads.SharedLife(previous, actual);
+                previousHit = actual;
+            }
             remaining -= absorbed;
             totalAbsorbed += absorbed;
 
@@ -397,39 +429,13 @@ internal static class MonsterFieldHealthService
                 destroyed.Add(target);
         }
 
-        var revivalCandidates = new Dictionary<CardModel, PhoenixRevivalSnapshot>(new ReferenceComparer<CardModel>());
-        try
-        {
-            // Leaving clears Chaos Phantom's copied form. Clone it before any
-            // leave callback, but require the original pile's removal receipt.
-            foreach (var target in destroyed.Where(IsDestroyedFieldHealth))
-            {
-                var snapshot = PhoenixRevivalSnapshot.Capture(target.Card);
-                if (snapshot is not null)
-                    revivalCandidates.Add(target.Card, snapshot);
-            }
-            await SendDestroyedToDiscard(ctx, destroyed, source, MonsterFieldLeaveReason.BattleDestroyed,
-                card =>
-                {
-                    if (revivalCandidates.TryGetValue(card, out var snapshot))
-                        snapshot.ConfirmDeparture();
-                });
+        await SendDestroyedToDiscard(ctx, destroyed, source, MonsterFieldLeaveReason.BattleDestroyed);
 
-            if (totalAbsorbed > 0)
-                MainFile.Logger.Info($"MonsterFieldGuard absorbed={totalAbsorbed} incoming={originalDamage} remaining={remaining} destroyed={destroyed.Count}");
+        if (totalAbsorbed > 0)
+            MainFile.Logger.Info($"MonsterFieldGuard absorbed={totalAbsorbed} incoming={originalDamage} remaining={remaining} destroyed={destroyed.Count}");
 
-            Changed?.Invoke();
-            var phoenix = destroyed.Select(target => revivalCandidates.GetValueOrDefault(target.Card))
-                .FirstOrDefault(snapshot => snapshot?.CanRevive == true);
-            if (phoenix is not null)
-                revivalCandidates.Remove(phoenix.Card); // Ownership passes to this damage segment.
-            return new MonsterFieldAttackDamageResult(remaining, phoenix);
-        }
-        finally
-        {
-            foreach (var snapshot in revivalCandidates.Values)
-                snapshot.Dispose();
-        }
+        Changed?.Invoke();
+        return remaining;
     }
 
     private static async Task<int> ApplyHealthLoss(
@@ -456,7 +462,7 @@ internal static class MonsterFieldHealthService
                 actualAmount,
                 hpBefore,
                 health.CurrentHp,
-                health.CurrentHp <= 0 && !ZeroHealthProtected.Contains(card),
+                health.CurrentHp <= 0 && !IsZeroHealthProtected(card),
                 source));
 
         if (mirroredEnemy is not null)
@@ -476,8 +482,12 @@ internal static class MonsterFieldHealthService
         if (damage <= 0 || cards is null)
             return;
 
+        var targets = CaptureFieldHealth(cards);
+        if (targets.Count == 0)
+            return;
+        await using var boardChange = MonsterSummonEffects.BeginBoardChange(targets[0].Card.Owner?.Creature.CombatState, ctx);
         var destroyed = new List<FieldHealthTarget>();
-        foreach (var target in CaptureFieldHealth(cards))
+        foreach (var target in targets)
         {
             if (await ApplyHealthLoss(target, damage, source) > 0 && IsDestroyedFieldHealth(target))
                 destroyed.Add(target);
@@ -519,7 +529,7 @@ internal static class MonsterFieldHealthService
     private static bool IsDestroyedFieldHealth(FieldHealthTarget target) =>
         IsCurrentFieldHealth(target)
         && target.Health.CurrentHp <= 0
-        && !ZeroHealthProtected.Contains(target.Card);
+        && !IsZeroHealthProtected(target.Card);
 
     private static Task SendDestroyedToDiscard(
         PlayerChoiceContext ctx,
@@ -565,7 +575,7 @@ internal static class MonsterFieldHealthService
         if (current < hpBefore)
             MonsterFieldEventService.NotifyMonsterImpacted(new MonsterFieldImpactEvent(
                 card, hpBefore - current, hpBefore, current,
-                current <= 0 && !ZeroHealthProtected.Contains(card), source));
+                current <= 0 && !IsZeroHealthProtected(card), source));
     }
 
     private static void CommitHealth(CardModel card, int currentHp, int maxHp)
@@ -625,9 +635,6 @@ internal static class MonsterFieldHealthService
 
 }
 
-internal readonly record struct MonsterFieldAttackDamageResult(
-    int RemainingDamage,
-    PhoenixRevivalSnapshot DestroyedPhoenix);
 
 public readonly record struct MonsterFieldHealth(int CurrentHp, int MaxHp)
 {

@@ -30,38 +30,3 @@ internal static class MillenniumContractBookNaturalDrawPatch
         __1 = Math.Max(0, __1 - reduction);
     }
 }
-
-[HarmonyPatch(typeof(CombatManager), nameof(CombatManager.HandlePlayerDeath), [typeof(CombatId?), typeof(Player)])]
-internal static class RaPhoenixPlayerDeathPatch
-{
-    private static bool Prefix(Player player, ref Task __result)
-    {
-        if (!RaRevivalService.CanRevive(player))
-            return true;
-
-        __result = RaRevivalService.Revive(player);
-        return false;
-    }
-}
-
-[HarmonyPatch(typeof(CreatureCmd), "KillWithoutCheckingWinCondition", new Type[]
-{
-    typeof(Creature), typeof(CardModel), typeof(bool), typeof(int)
-})]
-internal static class RaPhoenixLethalDamagePatch
-{
-    private static bool Prefix(Creature __0, ref Task __result)
-    {
-        if (__0?.IsPlayer != true)
-            return true;
-
-        var player = __0.Player;
-        if (!RaRevivalService.CanRevive(player))
-            return true;
-
-        MainFile.Logger.Info(
-            $"RaRevival intercepted lethal damage hp={__0.CurrentHp} route=KillWithoutCheckingWinCondition");
-        __result = RaRevivalService.Revive(player);
-        return false;
-    }
-}

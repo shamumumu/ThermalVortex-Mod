@@ -22,11 +22,11 @@ public class OverheatedCoil : FirePoleCard
     public override string PortraitPath => "overheated_coil.png".CardImagePath();
     public override string BetaPortraitPath => "overheated_coil.png".CardImagePath();
     public override int MonsterMaxHp => BaseMaxHp;
-    internal int DamageAmount => CurrentUpgradeLevel > 0 ? 7 : 5;
+    internal int DamageAmount => DynamicVars.Damage.IntValue;
 
     public OverheatedCoil() : base(2, CardType.Attack, CardRarity.Common, TargetType.AnyEnemy)
     {
-        WithDamage(5, 2);
+        WithDamage(5, 3);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
     }
 
@@ -60,7 +60,11 @@ public class StabilizedMagneticCoil : ThunderPoleCard
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
         var effectHost = ChaosPhantomCopyService.ResolveEffectHost(this);
-        var monsterCount = MonsterFieldService.CountFieldOrPendingMonsters(Owner, effectHost);
+        // Native replays reuse this CardModel. The first body is already pending
+        // and the next body is cloned only after its block has been calculated.
+        var exclude = !play.IsFirstInSeries && ReferenceEquals(effectHost, this)
+            && MonsterFieldService.IsPending(this) ? null : effectHost;
+        var monsterCount = MonsterFieldService.CountFieldOrPendingMonsters(Owner, exclude);
 
         await ThermalVortexCommandCompat.GainBlockFromCardEffect(
             Owner.Creature,
@@ -93,35 +97,41 @@ public class DarkDuel : MainDeckCard
 
 public class SpareArmor : MainDeckCard
 {
-    public const int BaseHealthBonus = 3;
-    public const int UpgradedHealthBonus = 5;
     public override string CustomPortraitPath => "spare_armor.png".BigCardImagePath();
     public override string PortraitPath => "spare_armor.png".CardImagePath();
     public override string BetaPortraitPath => "spare_armor.png".CardImagePath();
-    private int HealthBonus => UpgradeVarValue("HealthBonus");
 
     public SpareArmor() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
-        WithBlock(6, 3);
-        WithUpgradeVar("HealthBonus", BaseHealthBonus, UpgradedHealthBonus);
+        WithKeyword(CardKeyword.Retain, UpgradeType.Add);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
-        await CommonActions.CardBlock(this, play);
+        var owner = Owner;
+        var isCombatValid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        if (!isCombatValid())
+            return;
 
-        var choices = MonsterFieldService.GetMonsters(Owner)
+        var choices = SharedMonsterField.GetMonsters(owner)
             .Where(card => MonsterFieldHealthService.PeekHealth(card).IsValid)
             .ToList();
+        var targets = choices.ToDictionary(card => card,
+            MonsterFieldHealthService.CaptureFieldIncarnation, new ReferenceComparer<CardModel>());
         var target = await CardSelectionHelper.ChooseOne(
             ctx,
-            Owner,
+            owner,
             choices,
             "THERMALVORTEX-SPARE_ARMOR.selectionPrompt",
             false);
-        if (target is not null)
-            MonsterFieldHealthService.IncreaseHealth(target, HealthBonus);
+        if (target is not null && isCombatValid() && targets.TryGetValue(target, out var isCurrent)
+            && isCurrent() && SharedMonsterField.Contains(owner, target.Owner))
+        {
+            var health = MonsterFieldHealthService.PeekHealth(target);
+            if (health.IsValid && health.CurrentHp < health.MaxHp)
+                MonsterFieldHealthService.Heal(target, health.MaxHp - health.CurrentHp);
+        }
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();
@@ -157,22 +167,31 @@ public class HeroArrival : MainDeckCard
         if (!isCombatValid())
             return;
 
-        var candidates = CardSelectionHelper.DrawPileCards(owner)
-            .Take(SearchCount)
-            .Where(MonsterFieldService.IsFieldMonster)
-            .Where(MonsterFieldService.CanPlaceOnField)
-            .Where(card => EffectTargeting.CanPlayImmediately(owner, card))
-            .ToList();
-        var selected = await CardSelectionHelper.ChooseOne(
+        var revealed = CardSelectionHelper.DrawPileCards(owner).Take(SearchCount).ToList();
+        bool CanSelect(CardModel card) =>
+            isCombatValid()
+            && CardSelectionHelper.IsCurrentPileCard(owner, card, PileType.Draw)
+            && MonsterFieldService.IsFieldMonster(card)
+            && EffectTargeting.CanPlayImmediately(owner, card);
+
+        var hasCandidate = revealed.Any(CanSelect);
+        var required = hasCandidate ? 1 : 0;
+        var result = await CardSelectionHelper.ChooseManyWithBack(
             ctx,
             owner,
-            candidates,
-            "THERMALVORTEX-HERO_ARRIVAL.selectionPrompt",
-            false);
-        if (selected is null)
+            revealed,
+            hasCandidate
+                ? "THERMALVORTEX-HERO_ARRIVAL.selectionPrompt"
+                : "THERMALVORTEX-HERO_ARRIVAL.revealPrompt",
+            required,
+            required,
+            allowBack: false,
+            canSelect: CanSelect);
+        var selected = result.FirstOrDefault;
+        if (!result.Confirmed || selected is null || !CanSelect(selected))
             return;
 
-        await EffectTargeting.PlayImmediately(
+        await EffectTargeting.PlayLinkedCard(
             ctx,
             owner,
             selected,
@@ -180,7 +199,8 @@ public class HeroArrival : MainDeckCard
             {
                 selected.SetToFreeThisTurn();
                 return Task.CompletedTask;
-            });
+            },
+            canPrepare: () => CanSelect(selected));
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();
@@ -259,11 +279,12 @@ public class MillenniumContractBook : MonsterCard, IMillenniumCard, IMillenniumM
     public override string PortraitPath => "millennium_contract_book.png".CardImagePath();
     public override string BetaPortraitPath => "millennium_contract_book.png".CardImagePath();
     public override int MonsterMaxHp => BaseMaxHp;
-    private int DrawReduction => UpgradeVarValue("DrawReduction");
+    private const int DrawReduction = 1;
+    private int EnergyGain => DynamicVars.Energy.IntValue;
 
     public MillenniumContractBook() : base(1, CardType.Power, CardRarity.Uncommon, TargetType.Self)
     {
-        WithUpgradeVar("DrawReduction", 1, 0);
+        WithEnergy(2, 1);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             EnergyExplanation());
@@ -276,16 +297,12 @@ public class MillenniumContractBook : MonsterCard, IMillenniumCard, IMillenniumM
 
     public IEnumerable<ICyberCopyableEffect> CreateCyberCopyableEffects()
     {
-        yield return new CyberContractBookEffect(DrawReduction);
+        yield return new CyberContractBookEffect(EnergyGain, DrawReduction);
     }
 
-    public async Task AfterMonsterEnteredFieldResolved(
+    public Task AfterMonsterEnteredFieldResolved(
         PlayerChoiceContext ctx,
-        MonsterFieldEnterEvent enterEvent)
-    {
-        await ThermalVortexCommandCompat.ApplyPower<MillenniumContractBookPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
-        Owner.Creature.GetPower<MillenniumContractBookPower>()?.BindSource(this, DrawReduction);
-    }
+        MonsterFieldEnterEvent enterEvent) => CyberDevourState.SynchronizePersistentEffects(ctx, this);
 
     protected override void OnUpgrade() => ConstructedUpgrade();
 }
@@ -295,12 +312,12 @@ public class SinkingLand : MainDeckCard
     public override string CustomPortraitPath => "sinking_land.png".BigCardImagePath();
     public override string PortraitPath => "sinking_land.png".CardImagePath();
     public override string BetaPortraitPath => "sinking_land.png".CardImagePath();
-    private int EnergyAmount => CurrentUpgradeLevel > 0 ? 2 : 1;
+    private int EnergyAmount => DynamicVars.Energy.IntValue;
 
     public SinkingLand() : base(0, CardType.Power, CardRarity.Uncommon, TargetType.Self)
     {
         WithCards(2, 0);
-        WithEnergy(1, 1);
+        WithEnergy(2, 1);
     }
 
     protected override bool IsPlayable =>
@@ -316,10 +333,24 @@ public class SinkingLand : MainDeckCard
         if (!HasRemovableSlot())
             return;
 
-        await ThermalVortexCommandCompat.ApplyPower<SinkingLandPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
-        await MonsterFieldHealthService.EnforceCapacity(ctx, Owner, this);
-        await CardPileCmd.Draw(ctx, 2, Owner, false);
-        await PlayerCmd.GainEnergy(EnergyAmount, Owner);
+        var owner = Owner;
+        var creature = owner.Creature;
+        var isCombatValid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        if (!isCombatValid())
+            return;
+
+        var previousLoss = creature.GetPower<SinkingLandPower>()?.Amount ?? 0;
+        await ThermalVortexCommandCompat.ApplyPower<SinkingLandPower>(ctx, creature, 1, creature, this, false);
+        if (!isCombatValid() || (creature.GetPower<SinkingLandPower>()?.Amount ?? 0) <= previousLoss)
+            return;
+
+        await MonsterFieldHealthService.EnforceCapacity(ctx, owner, this);
+        if (!isCombatValid())
+            return;
+
+        await CardPileCmd.Draw(ctx, 2, owner, false);
+        if (isCombatValid())
+            await PlayerCmd.GainEnergy(EnergyAmount, owner);
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();
@@ -351,7 +382,8 @@ public class OverloadedSummonSlot : MainDeckCard
 
     public OverloadedSummonSlot() : base(0, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
-        WithUpgradeVar("Slots", 1, 2);
+        WithUpgradeVar("Slots", 2, 2);
+        WithKeyword(CardKeyword.Retain, UpgradeType.Add);
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
@@ -377,26 +409,35 @@ public class ProtectCore : MainDeckCard
     public override string PortraitPath => "protect_core.png".CardImagePath();
     public override string BetaPortraitPath => "protect_core.png".CardImagePath();
 
-    public ProtectCore() : base(1, CardType.Skill, CardRarity.Common, TargetType.Self)
+    public ProtectCore() : base(0, CardType.Skill, CardRarity.Common, TargetType.Self)
     {
-        WithCostUpgradeBy(-1);
+        WithKeyword(CardKeyword.Retain, UpgradeType.Add);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || MonsterFieldService.Count(Owner) > 0);
+        base.IsPlayable && (Owner is null || SharedMonsterField.GetMonsters(Owner).Count > 0);
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
         var selected = await CardSelectionHelper.ChooseOne(
             ctx,
             Owner,
-            MonsterFieldService.GetMonsters(Owner).ToList(),
+            SharedMonsterField.GetMonsters(Owner).ToList(),
             "THERMALVORTEX-PROTECT_CORE.selectionPrompt",
             false);
-        if (selected is not null)
-            MonsterFieldService.MoveMonsterToLeftByCardEffect(selected);
+        if (selected is null)
+            return;
+
+        var order = SharedMonsterField.GetMonsters(Owner).ToList();
+        if (order.Remove(selected))
+        {
+            order.Insert(0, selected);
+            await SharedMonsterField.Reorder(Owner, order, ctx);
+        }
     }
+
+    protected override void OnUpgrade() => ConstructedUpgrade();
 }
 
 public class SharedFate : MainDeckCard

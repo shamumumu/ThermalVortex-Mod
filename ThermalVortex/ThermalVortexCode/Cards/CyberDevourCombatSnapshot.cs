@@ -116,6 +116,11 @@ internal static partial class CyberDevourState
     internal static CombatGrowthTransfer BeginCombatGrowthTransfer(CardModel from, CardModel to) =>
         new(from, to);
 
+    // CardCmd.Transform inserts the new card in the same pile before running
+    // hooks. It can leave that pile again before the command returns.
+    internal static CombatGrowthTransfer BeginPileReplacement(CardModel from, CardModel to) =>
+        new(from, to, commitOnInsertion: true);
+
     internal sealed class CombatGrowthTransfer : IDisposable
     {
         private readonly CardModel _from;
@@ -127,6 +132,7 @@ internal static partial class CyberDevourState
         private readonly ICyberCopyableEffect[] _effects = [];
         private readonly CyberDevourRecord[] _records = [];
         private readonly CardPile _sourcePile;
+        private readonly bool _commitOnInsertion;
         private readonly IDisposable _copyMaxHpTransfer;
         private bool _sourceReentered;
         private bool _disposed;
@@ -134,7 +140,7 @@ internal static partial class CyberDevourState
         internal bool Committed { get; private set; }
         internal bool SourceDeparted { get; private set; }
 
-        internal CombatGrowthTransfer(CardModel from, CardModel to)
+        internal CombatGrowthTransfer(CardModel from, CardModel to, bool commitOnInsertion = false)
         {
             _from = from;
             _to = to;
@@ -144,8 +150,13 @@ internal static partial class CyberDevourState
                 throw new InvalidOperationException("The replacement already owns combat growth.");
 
             _sourcePile = from.Pile;
+            _commitOnInsertion = commitOnInsertion;
             if (_sourcePile is not null)
+            {
                 _sourcePile.CardRemoved += OnSourceRemoved;
+                if (_commitOnInsertion)
+                    _sourcePile.CardAdded += OnReplacementAdded;
+            }
 
             if (States.Remove(from, out var moved))
             {
@@ -161,10 +172,15 @@ internal static partial class CyberDevourState
             MonsterFieldEventService.MonsterEnteredVisual += OnMonsterEntered;
         }
 
+        private void OnReplacementAdded(CardModel card)
+        {
+            if (ReferenceEquals(card, _to))
+                Committed = true;
+        }
+
         private void OnMonsterEntered(MonsterFieldEnterEvent entry)
         {
-            if (ReferenceEquals(entry.Card, _to))
-                Committed = true;
+            OnReplacementAdded(entry.Card);
             if (ReferenceEquals(entry.Card, _from))
                 _sourceReentered = true;
         }
@@ -182,7 +198,15 @@ internal static partial class CyberDevourState
             _disposed = true;
             MonsterFieldEventService.MonsterEnteredVisual -= OnMonsterEntered;
             if (_sourcePile is not null)
+            {
                 _sourcePile.CardRemoved -= OnSourceRemoved;
+                if (_commitOnInsertion)
+                {
+                    _sourcePile.CardAdded -= OnReplacementAdded;
+                    // An earlier CardAdded subscriber may have thrown after insertion.
+                    Committed |= ReferenceEquals(_to.Pile, _sourcePile);
+                }
+            }
             _copyMaxHpTransfer?.Dispose();
             if (Committed || _moved is null
                 || !States.TryGetValue(_to, out var current) || !ReferenceEquals(current, _moved))

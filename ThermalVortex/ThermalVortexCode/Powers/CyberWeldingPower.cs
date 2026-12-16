@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.ValueProps;
 using ThermalVortex.ThermalVortexCode.MonsterField;
+using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
@@ -196,6 +197,7 @@ public class CyberWeldingPower : ThermalVortexPower
         state.Multiplier = BoostMultiplier(state.ActiveApplications);
         _pending = false;
         Flash();
+        DuelEnvironmentVfx.OnWeldReleased(Owner);
     }
 
     private void CompleteOutput(OutputResolution resolution)

@@ -99,7 +99,7 @@ internal sealed record RewardPoolPresetDraft
         new(Id, Name, MainCardIds, ExtraCardIds, CreatedUtc, UpdatedUtc, ConstructionMethod, RulesVersion);
 
     private static IReadOnlyList<string> SnapshotIds(IEnumerable<string> ids) =>
-        Array.AsReadOnly((ids ?? []).Select(id => id ?? string.Empty).ToArray());
+        Array.AsReadOnly((ids ?? []).Select(id => RewardPoolCatalog.CurrentCardId(id) ?? string.Empty).ToArray());
 
     private static DateTime NormalizeUtc(DateTime value) => value.Kind switch
     {

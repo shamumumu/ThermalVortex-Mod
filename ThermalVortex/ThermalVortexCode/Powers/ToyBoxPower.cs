@@ -45,25 +45,58 @@ public class ToyBoxPower : ThermalVortexPower, IMonsterFieldLeaveListener
 
     public async Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
     {
-        if (_availableUpgradeOrder.Count == 0
+        var opportunities = _availableUpgradeOrder;
+        if (opportunities.Count == 0
             || !leaveEvent.WasDestroyedByBattle
-            || leaveEvent.Card?.Owner?.Creature != Owner
-            || Owner?.Player is null)
+            || Owner?.Player is not { } player
+            || leaveEvent.Card?.Owner is not { } controller
+            || !SharedMonsterField.Contains(player, controller))
         {
             return;
         }
 
-        var generateUpgradedToken = _availableUpgradeOrder[0];
+        var isCombatValid = MonsterFieldService.CaptureMaterialUseValidity(player);
+        if (!isCombatValid())
+            return;
+
+        // This listener runs before the move. A cancelled removal must not
+        // create a token. The current hit keeps its original target snapshot.
+        var stillHere = MonsterFieldHealthService.CaptureFieldIncarnation(leaveEvent.Card);
+        await MonsterSummonEffects.AfterEffect(ctx, player, this,
+            () => SummonReplacement(ctx, player, opportunities, isCombatValid),
+            () => !stillHere() && ReferenceEquals(Owner.GetPower<ToyBoxPower>(), this)
+                && ReferenceEquals(opportunities, _availableUpgradeOrder)
+                && opportunities.Count > 0 && SharedMonsterField.Contains(player, controller));
+    }
+
+    private async Task SummonReplacement(PlayerChoiceContext ctx, Player player, List<bool> opportunities,
+        Func<bool> isCombatValid)
+    {
+        // Claim in event order. A failed token does not spend the next opportunity.
+        var generateUpgradedToken = opportunities[0];
+        opportunities.RemoveAt(0);
         Flash();
-        using var capacity = MonsterFieldService.PushTemporaryCapacityBonus(Owner.Player, 1);
-        var token = Owner.CombatState.CreateCard<ToyBoxToken>(Owner.Player);
-        if (generateUpgradedToken)
-            ThermalVortexGeneratedCards.ApplyUpgradeLevel(token, 1);
-        await ThermalVortexCommandCompat.AddGeneratedCardToCombat(token, PileType.Hand, Owner.Player, CardPilePosition.Top);
-        var played = await EffectTargeting.PlayImmediately(ctx, Owner.Player, token);
-        if (played)
-            _availableUpgradeOrder.RemoveAt(0);
-        else
-            await EffectTargeting.RemoveUncommittedTransientCard(token);
+        ToyBoxToken token = null;
+        var played = false;
+        try
+        {
+            token = Owner.CombatState.CreateCard<ToyBoxToken>(player);
+            if (!MonsterFieldService.CanPlaceOnField(token))
+                return;
+            using var replacementSlot = MonsterFieldService.ReservePlacement(token);
+            if (generateUpgradedToken)
+                ThermalVortexGeneratedCards.ApplyUpgradeLevel(token, 1);
+            await ThermalVortexCommandCompat.AddGeneratedCardToCombat(token, PileType.Hand, player, CardPilePosition.Top);
+            played = await EffectTargeting.PlayImmediately(ctx, player, token, isOperationValid: isCombatValid);
+        }
+        finally
+        {
+            if (!played)
+            {
+                if (ReferenceEquals(opportunities, _availableUpgradeOrder))
+                    opportunities.Insert(0, generateUpgradedToken);
+                await EffectTargeting.RemoveUncommittedTransientCard(token);
+            }
+        }
     }
 }

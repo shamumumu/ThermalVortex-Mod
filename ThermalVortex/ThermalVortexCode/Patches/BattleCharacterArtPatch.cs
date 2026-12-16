@@ -37,5 +37,7 @@ internal static class BattleCharacterArtPatch
             sprite.Texture = texture;
         }
         YugiNativeActionController.Attach(sprite, __0);
+        DuelEnvironmentVfx.Attach(sprite, player);
+        SealedGuardianVfx.Attach(sprite, player);
     }
 }

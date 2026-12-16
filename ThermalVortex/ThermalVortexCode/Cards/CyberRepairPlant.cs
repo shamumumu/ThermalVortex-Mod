@@ -15,13 +15,15 @@ public class CyberRepairPlant : MainDeckCard
 
     public CyberRepairPlant() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
+        WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-CYBER_MONSTER"),
+            KeywordExplanation("THERMALVORTEX-EXTRA_DECK"),
             CardPreviewExplanation<CyberLarva>());
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || CardSelectionHelper.DiscardPileCyberMonsters(Owner).Count > 0);
+        base.IsPlayable && (Owner is null || CardSelectionHelper.ExhaustPileCyberMonsters(Owner).Count > 0);
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
@@ -30,7 +32,7 @@ public class CyberRepairPlant : MainDeckCard
         if (!isCombatValid())
             return;
 
-        var cyberMonsters = CardSelectionHelper.DiscardPileCyberMonsters(owner);
+        var cyberMonsters = CardSelectionHelper.ExhaustPileCyberMonsters(owner);
         if (cyberMonsters.Count == 0)
             return;
 
@@ -52,7 +54,7 @@ public class CyberRepairPlant : MainDeckCard
             if (!isCombatValid())
                 return;
 
-            if (!CardSelectionHelper.IsCurrentPileCard(owner, card, PileType.Discard)
+            if (!CardSelectionHelper.IsCurrentPileCard(owner, card, PileType.Exhaust)
                 || !CyberSeries.IsCyberMonster(card))
             {
                 continue;

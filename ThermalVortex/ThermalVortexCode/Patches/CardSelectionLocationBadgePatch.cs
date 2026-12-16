@@ -167,6 +167,21 @@ internal static class CardSelectionLocationBadgeUi
         if (!IsInsideSelectionScreen(holder))
             return false;
 
+        for (Node current = holder; current is not null; current = current.GetParent())
+        {
+            if (current is not NSimpleCardSelectScreen screen)
+                continue;
+
+            if (!CardSelectionHelper.CanSelectDisplayedCard(screen, card))
+            {
+                var readOnly = new LocString("cards", "THERMALVORTEX-HERO_ARRIVAL.viewOnly");
+                descriptor = new LocationDescriptor(readOnly.GetFormattedText(), DiscardColor);
+                return true;
+            }
+
+            break;
+        }
+
         if (ExtraDeckSelectionProxyScope.IsRemovalChoice(card))
         {
             var extraDeckText = new LocString("cards", "THERMALVORTEX-CARD_LOCATION.extraDeck");

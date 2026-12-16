@@ -78,7 +78,7 @@ internal static class SolemnStrikeDecimalBlockPatch
             && __result is not null
             && !EnemyActionDrawCommandCapture.IsNestedEnemyBenefit)
         {
-            __result = EnemyActionDrawCommandCapture.AfterEnemyBenefitEffect(__result, creature);
+            __result = EnemyActionDrawCommandCapture.AfterBlockGain(__result, creature);
         }
     }
 }
@@ -102,10 +102,10 @@ internal static class SolemnStrikeHealPatch
         Creature creature,
         decimal amount,
         ref Task __result,
-        out bool __state)
+        out int? __state)
     {
-        __state = amount > 0 && creature.CurrentHp < creature.MaxHp;
-        if (!__state
+        __state = amount > 0 && creature.CurrentHp < creature.MaxHp ? creature.CurrentHp : null;
+        if (!__state.HasValue
             || (!SolemnStrikeActionNegation.ShouldNegateEnemyBenefit(creature)
                 && !AshBlossomActionNegation.ShouldNegateEnemyBenefit(creature)))
             return true;
@@ -117,16 +117,16 @@ internal static class SolemnStrikeHealPatch
     [HarmonyPostfix]
     private static void CaptureHeal(
         Creature creature,
-        bool __state,
+        int? __state,
         bool __runOriginal,
         ref Task __result)
     {
-        if (__state
+        if (__state is { } hpBefore
             && __runOriginal
             && __result is not null
             && !EnemyActionDrawCommandCapture.IsNestedEnemyBenefit)
         {
-            __result = EnemyActionDrawCommandCapture.AfterEnemyBenefitEffect(__result, creature);
+            __result = EnemyActionDrawCommandCapture.AfterHeal(__result, creature, hpBefore);
         }
     }
 }
@@ -478,6 +478,21 @@ internal static class EnemyActionDrawCommandCapture
     {
         if (ReferenceEquals(CurrentEnemyBenefitScope.Value, scope))
             CurrentEnemyBenefitScope.Value = scope.Previous;
+    }
+
+    internal static async Task<decimal> AfterBlockGain(Task<decimal> original, Creature creature)
+    {
+        var gained = await original;
+        if (gained > 0)
+            EnemyActionDrawResolution.CaptureEnemyBenefitEffect(creature);
+        return gained;
+    }
+
+    internal static async Task AfterHeal(Task original, Creature creature, int hpBefore)
+    {
+        await original;
+        if (creature.CurrentHp > hpBefore)
+            EnemyActionDrawResolution.CaptureEnemyBenefitEffect(creature);
     }
 
     internal static async Task AfterEnemyBenefitEffect(Task original, Creature creature)

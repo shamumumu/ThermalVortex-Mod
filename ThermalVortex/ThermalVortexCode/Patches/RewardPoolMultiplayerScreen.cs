@@ -227,10 +227,11 @@ internal sealed class RewardPoolMultiplayerScreen : IDisposable
         if (_disposed || !IsOpen)
             return;
         var state = _lobby.State;
+        var canStart = _lobby.CanStart;
         var key = state is null ? "none" : state.SessionId + ":" + state.ContentRevision + ":" + state.Phase
             + ":" + string.Join(',', state.Players.Select(pair => pair.Key + "=" + pair.Value.Confirmed));
         key += ":" + string.Join(',', _lobby.Connected) + ":" + _lobby.Error + ":" + _lobby.ReadyToEmbark
-            + ":" + _lobby.IsCompatible + ":" + _lobby.IsAwaitingResponse + ":" + _lobby.HasMissingPlayers + ":" + _tab;
+            + ":" + canStart + ":" + _lobby.IsCompatible + ":" + _lobby.IsAwaitingResponse + ":" + _lobby.HasMissingPlayers + ":" + _tab;
         if (_renderKey == key)
             return;
         _renderKey = key;
@@ -251,7 +252,7 @@ internal sealed class RewardPoolMultiplayerScreen : IDisposable
         };
         _phase.Text = Text(phaseKey);
         _start.Visible = state is null && _lobby.IsHost;
-        _start.Disabled = !_lobby.CanStart;
+        _start.Disabled = !canStart;
         _confirm.Visible = state is not null && state.Phase is RewardPoolSharedDraftPhase.Packages or RewardPoolSharedDraftPhase.Cards;
         _confirm.Disabled = !_lobby.CanConfirm || state?.Players.GetValueOrDefault(_lobby.LocalId)?.Confirmed == true;
         _abandon.Visible = state is not null;
@@ -300,7 +301,7 @@ internal sealed class RewardPoolMultiplayerScreen : IDisposable
         IEnumerable<string> ids = _tab switch
         {
             "packages" => state.PackageOfferIds,
-            "extra" => RewardPoolCatalog.GetExtraCandidates().Select(card => card.Id.ToString()),
+            "extra" => RewardPoolSharedDraftSession.GameExtra(),
             _ => state.CommonStock.Keys
         };
         var selected = _tab == "packages" ? own.PackageIds : _tab == "extra" ? own.ExtraIds : own.MainSingleIds;
@@ -370,7 +371,7 @@ internal sealed class RewardPoolMultiplayerScreen : IDisposable
             return;
         _selectedId = _choiceIds[index];
         var state = _lobby.State;
-        _toggle.Disabled = _lobby.IsAwaitingResponse || state is null
+        _toggle.Disabled = _lobby.IsAwaitingResponse || _lobby.HasMissingPlayers || state is null
             || (_tab == "packages" ? state.Phase != RewardPoolSharedDraftPhase.Packages : state.Phase != RewardPoolSharedDraftPhase.Cards);
         _packageCards.Clear();
         _detailIds.Clear();
@@ -413,7 +414,7 @@ internal sealed class RewardPoolMultiplayerScreen : IDisposable
 
     private void ToggleChoice()
     {
-        if (_toggle.Disabled || string.IsNullOrEmpty(_selectedId) || _lobby.State is not { } state)
+        if (_toggle.Disabled || _lobby.IsAwaitingResponse || string.IsNullOrEmpty(_selectedId) || _lobby.State is not { } state)
             return;
         var own = state.Players[_lobby.LocalId];
         var selection = _tab == "packages" ? own.PackageIds : _tab == "extra" ? own.ExtraIds : own.MainSingleIds;
@@ -429,7 +430,7 @@ internal sealed class RewardPoolMultiplayerScreen : IDisposable
 
     private static RewardPoolPackage Package(string id) => RewardPoolConstructionCatalog.Packages.First(package => package.Id == id);
     private static CardModel Card(string id) => RewardPoolCatalog.GetMainBuildCandidate(id, true)
-        ?? RewardPoolCatalog.GetAllExtraRewardCandidates().FirstOrDefault(card => card.Id.ToString() == id);
+        ?? RewardPoolCatalog.GetAllExtraRewardCandidates(multiplayer: true).FirstOrDefault(card => card.Id.ToString() == id);
     private static string CardTitle(string id)
     {
         try { return Card(id)?.Title ?? id; }

@@ -8,14 +8,12 @@ namespace ThermalVortex.ThermalVortexCode.MonsterField;
 
 public class MonsterFieldPile : CustomPile
 {
-    public static readonly PileType FieldPileType = (PileType)1001;
+    [CustomEnum]
+    public static PileType FieldPileType;
 
     public MonsterFieldPile() : base(FieldPileType)
     {
     }
-
-    public static void Register() =>
-        CustomPiles.RegisterCustomPile(FieldPileType, () => new MonsterFieldPile());
 
     public override bool CardShouldBeVisible(CardModel card) => false;
 

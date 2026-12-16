@@ -5,7 +5,6 @@ using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
-using ThermalVortex.ThermalVortexCode.Powers;
 using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
@@ -38,17 +37,17 @@ public class ElectromagneticCircle : PoleMonsterCard
     {
         await ThermalVortexCombatVfx.CardAttack(this, play, 1).Execute(ctx);
         await CommonActions.CardBlock(this, play);
-        await ResolveMonsterSummon(play);
-        await TrySummonAnyMainDeckMonster(ctx, play);
+        if (await ResolveMonsterSummonAndGetEffectSource(play) is ElectromagneticCircle source)
+            await MonsterSummonEffects.ResolvePoleLink(ctx, play, source, () => source.TrySummonAnyMainDeckMonster(ctx));
     }
 
-    private async Task TrySummonAnyMainDeckMonster(PlayerChoiceContext ctx, CardPlay play)
+    private async Task TrySummonAnyMainDeckMonster(PlayerChoiceContext ctx)
     {
-        var rules = Owner.Creature.GetPower<SummonRulesPower>();
+        // The native play gate also projects payment, e.g. a Lava Golem can
+        // make room by sacrificing two monsters on the shared field.
         var candidates = CardPile.GetCards(Owner, PileType.Hand, PileType.Draw)
             .Where(card => card != this)
             .Where(CanSpecialSummonCandidate)
-            .Where(card => rules?.CanSummon(card) ?? MonsterFieldService.CanPlaceOnField(card))
             .Where(card => EffectTargeting.CanPlayImmediately(Owner, card))
             .OrderBy(card => card.Pile?.Type == PileType.Hand ? 0 : 1)
             .ToList();
@@ -57,7 +56,8 @@ public class ElectromagneticCircle : PoleMonsterCard
         if (cardToSummon is null)
             return;
 
-        await EffectTargeting.PlayImmediately(ctx, Owner, cardToSummon);
+        if (await EffectTargeting.PlayLinkedCard(ctx, Owner, cardToSummon))
+            DuelFieldMotionVfx.Linked(this, cardToSummon);
     }
 
     private static bool CanSpecialSummonCandidate(CardModel card) =>

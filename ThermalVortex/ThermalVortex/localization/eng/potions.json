@@ -1,0 +1,9 @@
+{
+    "THERMALVORTEX-MILITARY_ORDER_POTION.title": "Military Order Potion",
+    "THERMALVORTEX-MILITARY_ORDER_POTION.description": "Rearrange the Monsters on the field in any order.",
+    "THERMALVORTEX-MILITARY_ORDER_POTION.selectionPrompt": "Choose the Monster for slot {Slot}, counting from the left.",
+    "THERMALVORTEX-CYBER_FINALITY_POTION.title": "Cyber Finality",
+    "THERMALVORTEX-CYBER_FINALITY_POTION.description": "Transform all Cyber Larvae into Cyber Dragons.",
+    "THERMALVORTEX-MILLENNIUM_SEALED_TREASURE.title": "Sealed Millennium Treasure",
+    "THERMALVORTEX-MILLENNIUM_SEALED_TREASURE.description": "Add 1 random Sealed Millennium Piece to your Hand."
+}

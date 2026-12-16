@@ -32,11 +32,7 @@ public class MaxxC : MonsterCard, ICyberCopyableEffectProvider, IMonsterFieldEnt
         yield return new EnemyActionDrawInheritedEffect(EnemyActionDrawEffectKind.Any);
     }
 
-    public async Task AfterMonsterEnteredFieldResolved(
+    public Task AfterMonsterEnteredFieldResolved(
         PlayerChoiceContext ctx,
-        MonsterFieldEnterEvent enterEvent)
-    {
-        await CommonActions.ApplySelf<MaxxCPower>(ctx, this, 1, false);
-        Owner.Creature.GetPower<MaxxCPower>()?.BindSource(this);
-    }
+        MonsterFieldEnterEvent enterEvent) => CyberDevourState.SynchronizePersistentEffects(ctx, this);
 }

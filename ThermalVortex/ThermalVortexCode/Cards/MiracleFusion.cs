@@ -37,7 +37,7 @@ public class MiracleFusion : MainDeckCard
     {
         try
         {
-            return Owner?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(Owner);
         }
         catch
         {

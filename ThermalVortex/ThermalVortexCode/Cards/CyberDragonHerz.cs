@@ -20,11 +20,11 @@ public class CyberDragonHerz : MonsterCard,
     public override string CustomPortraitPath => "cyber_dragon_herz.png".BigCardImagePath();
     public override string PortraitPath => "cyber_dragon_herz.png".CardImagePath();
     public override string BetaPortraitPath => "cyber_dragon_herz.png".CardImagePath();
-    public override int MonsterMaxHp => BaseMaxHp;
+    public override int MonsterMaxHp => CurrentUpgradeLevel > 0 ? 4 : BaseMaxHp;
 
-    public CyberDragonHerz() : base(1, CardType.Skill, CardRarity.Common, TargetType.Self)
+    public CyberDragonHerz() : base(0, CardType.Skill, CardRarity.Common, TargetType.Self)
     {
-        WithCostUpgradeBy(-1);
+        WithMonsterHpUpgrade(BaseMaxHp, 4);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
             CardPreviewExplanation<CyberDragon>(),
@@ -51,6 +51,9 @@ public class CyberDragonHerz : MonsterCard,
         MonsterFieldEnterEvent enterEvent)
     {
         await CyberSeries.GenerateCyberLarvaToDiscard(Owner, this);
+        if (MonsterSummonEffects.IsStageReplay(this) || !MonsterFieldService.IsOnField(this))
+            return;
+
         await ThermalVortexCommandCompat.ApplyPower<CyberDragonHerzPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
         Owner.Creature.GetPower<CyberDragonHerzPower>()?.Bind(this);
     }

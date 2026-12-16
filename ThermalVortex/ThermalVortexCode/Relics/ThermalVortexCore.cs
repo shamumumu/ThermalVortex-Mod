@@ -8,10 +8,12 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Relics;
+using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -60,6 +62,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     private const string MillenniumMasterKeySaveId = "MillenniumMasterKey";
     private const string EvilExodiaSaveId = "EvilExodia";
     private const string ExodiaGuardianSaveId = "ExodiaGuardian";
+    private const string FavoriteContactSaveId = "FavoriteContact";
 
     private List<ExtraDeckEntry> _ownedExtraDeck = [new(typeof(Detonation), 0)];
     private string _ownedExtraDeckLoadFailure;
@@ -68,8 +71,10 @@ public class ThermalVortexCore : ThermalVortexRelic
     private Dictionary<XyzMonsterCard, ExtraDeckIdentity> _physicalExtraDeckIdentities = new(new ReferenceComparer<XyzMonsterCard>());
     private ConditionalWeakTable<XyzMonsterCard, ExtraDeckIdentity> _previewExtraDeckIdentities = new();
     private ICombatState _extraDeckCombat;
+    private bool _isGiftCombatExtraDeck;
     private long _nextCombatEntryId;
     private static readonly List<WeakReference<ThermalVortexCore>> CombatCores = [];
+    private static readonly ConditionalWeakTable<Player, ThermalVortexCore> GiftExtraDecks = new();
     private RewardPoolDefinition _rewardPoolDefinition = RewardPoolDefinition.Standard.Clone();
     private RewardPoolDefinitionLoadState _rewardPoolDefinitionLoadState = RewardPoolDefinitionLoadState.RuntimeDefinition;
     private string _unreadableRewardPoolSnapshot;
@@ -78,7 +83,6 @@ public class ThermalVortexCore : ThermalVortexRelic
     private bool _loggedInvalidRewardPoolSnapshot;
     private int _selfDamageTakenThisRun;
     private int _damageReceivedThisCombat;
-    private Dictionary<uint, int> _enemyAttackDamageThisCombat = [];
     private int _raReviveCount;
     private int _extraDeckPackPurchases;
 
@@ -95,6 +99,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     private enum ExtraDeckSelectionStage
     {
         Monster,
+        RequiredCyberMaterial,
         RequiredFieldMaterials,
         RemainingMaterials
     }
@@ -201,6 +206,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     public IReadOnlyList<CardModel> RemainingExtraDeckPreviewCards => CreatePreviewCards(_extraDeck);
     internal IReadOnlyList<CardModel> OwnedExtraDeckViewCards => CreateOwnedExtraDeckViewCards();
     internal int OwnedExtraDeckCardCount => _ownedExtraDeck.Count;
+    internal bool IsGiftCombatExtraDeck => _isGiftCombatExtraDeck;
     internal int DisplayRemainingExtraDeckCardCount => IsCombatExtraDeckPrepared()
         ? _extraDeck.Count
         : _ownedExtraDeck.Count;
@@ -255,7 +261,6 @@ public class ThermalVortexCore : ThermalVortexRelic
         _physicalExtraDeckIdentities = new Dictionary<XyzMonsterCard, ExtraDeckIdentity>(
             _physicalExtraDeckIdentities, new ReferenceComparer<XyzMonsterCard>());
         _previewExtraDeckIdentities = new();
-        _enemyAttackDamageThisCombat = new Dictionary<uint, int>(_enemyAttackDamageThisCombat);
     }
 
     internal void ResetForNewRun()
@@ -272,7 +277,6 @@ public class ThermalVortexCore : ThermalVortexRelic
         _loggedInvalidRewardPoolSnapshot = false;
         _selfDamageTakenThisRun = 0;
         _damageReceivedThisCombat = 0;
-        _enemyAttackDamageThisCombat.Clear();
         _raReviveCount = 0;
         _extraDeckPackPurchases = 0;
     }
@@ -461,24 +465,6 @@ public class ThermalVortexCore : ThermalVortexRelic
             _selfDamageTakenThisRun += amount;
     }
 
-    public void RecordDamageReceivedThisCombat(Creature enemy, int amount)
-    {
-        if (amount <= 0)
-            return;
-
-        _damageReceivedThisCombat += amount;
-        if (enemy?.IsEnemy != true || enemy.CombatId is not { } enemyId)
-            return;
-
-        _enemyAttackDamageThisCombat.TryGetValue(enemyId, out var recorded);
-        _enemyAttackDamageThisCombat[enemyId] = recorded + amount;
-    }
-
-    public int GetEnemyAttackDamageThisCombat(Creature enemy) =>
-        enemy?.CombatId is { } enemyId && _enemyAttackDamageThisCombat.TryGetValue(enemyId, out var damage)
-            ? Math.Max(0, damage)
-            : 0;
-
     public int ConsumeRaReviveHp()
     {
         var sequence = _raReviveCount + 3;
@@ -490,7 +476,6 @@ public class ThermalVortexCore : ThermalVortexRelic
     {
         MonsterFieldUpgradeLockService.ResetCombat();
         _damageReceivedThisCombat = 0;
-        _enemyAttackDamageThisCombat.Clear();
         ClearCombatExtraDeck();
         _extraDeckCombat = Owner.Creature.CombatState;
         for (var index = 0; index < _ownedExtraDeck.Count; index++)
@@ -501,7 +486,6 @@ public class ThermalVortexCore : ThermalVortexRelic
             _extraDeck.Add(entry);
         }
         RegisterCombatCore();
-        CyberSeries.ResetCombat(Owner);
         await ThermalVortexCommandCompat.ApplyPower<SummonRulesPower>(null, Owner.Creature, 1, Owner.Creature, null, false);
         await ThermalVortexCommandCompat.ApplyPower<TurnCardPlayTrackerPower>(null, Owner.Creature, 1, Owner.Creature, null, false);
     }
@@ -530,7 +514,9 @@ public class ThermalVortexCore : ThermalVortexRelic
             return;
 
         Flash();
-        await CardPileCmd.Add(fusion, PileType.Hand, CardPilePosition.Top, this, false);
+        var moved = await CardPileCmd.Add(fusion, PileType.Hand, CardPilePosition.Top, this, false);
+        if (moved.success && ReferenceEquals(moved.cardAdded, fusion) && fusion.Pile?.Type == PileType.Hand)
+            DuelRelicVisuals.Pulse(this);
     }
 
     internal static void ClearAllCombatState()
@@ -539,7 +525,112 @@ public class ThermalVortexCore : ThermalVortexRelic
             if (weak.TryGetTarget(out var core))
                 core.ClearCombatExtraDeck();
         CombatCores.Clear();
+        GiftExtraDecks.Clear();
     }
+
+    internal static ThermalVortexCore GetFusionCore(Player player)
+    {
+        if (player is null)
+            return null;
+
+        if (player.GetRelic<ThermalVortexCore>() is { } core)
+            return core;
+
+        if (!GiftExtraDecks.TryGetValue(player, out var gifts))
+            return null;
+
+        if (gifts._extraDeckCombat is not null
+            && ReferenceEquals(gifts._extraDeckCombat, player.Creature.CombatState))
+        {
+            return gifts;
+        }
+
+        GiftExtraDecks.Remove(player);
+        gifts.ClearCombatExtraDeck();
+        return null;
+    }
+
+    internal static IReadOnlyList<CardModel> GetGiftableExtraDeckCards(Player giver, XyzMonsterCard summoningCard)
+    {
+        if (GetFusionCore(giver) is not { _extraDeckCombat: not null } core)
+            return [];
+
+        var choices = core.BuildExtraDeckConsumeChoices();
+        if (summoningCard is not null
+            && core._physicalExtraDeckIdentities.TryGetValue(summoningCard, out var summonedIdentity))
+        {
+            choices.RemoveAll(card => core._previewExtraDeckIdentities.TryGetValue(card, out var identity)
+                && identity == summonedIdentity);
+        }
+        return choices;
+    }
+
+    internal static bool TryTransferGiftedExtraDeckCard(Player giver, Player recipient, CardModel preview)
+    {
+        if (ReferenceEquals(giver, recipient) || preview is not XyzMonsterCard choice
+            || GetFusionCore(giver) is not { } source
+            || !source.TryGetCombatExtraDeckEntry(choice, out var index, out var entry)
+            || recipient?.Creature is not { IsAlive: true } creature
+            || !ReferenceEquals(creature.CombatState, source._extraDeckCombat))
+        {
+            return false;
+        }
+
+        var target = GetFusionCore(recipient) ?? GiftExtraDecks.GetValue(recipient, CreateGiftExtraDeck);
+        if (!ReferenceEquals(target._extraDeckCombat, entry.Combat))
+            return false;
+
+        var gift = new ExtraDeckEntry(entry.MonsterType, entry.UpgradeLevel, entry.Enchantment,
+            devourSnapshot: entry.DevourSnapshot);
+        if (!source.RemoveExtraDeckEntry(index, entry))
+            return false;
+
+        target.EnsureCombatEntryIdentity(gift);
+        target._extraDeck.Add(gift);
+        return true;
+    }
+
+    private static ThermalVortexCore CreateGiftExtraDeck(Player recipient)
+    {
+        var core = (ThermalVortexCore)ModelDb.Relic<ThermalVortexCore>().ToMutable();
+        core.Owner = recipient;
+        core._isGiftCombatExtraDeck = true;
+        core._ownedExtraDeck = [];
+        core._extraDeckCombat = recipient.Creature.CombatState;
+        core.RegisterCombatCore();
+        ExtraDeckTopBarUi.ShowGiftExtraDeck(recipient);
+        return core;
+    }
+
+    internal static void MovePhysicalExtraDeckIdentity(XyzMonsterCard card, Player previous, Player recipient)
+    {
+        var target = GetFusionCore(recipient) ?? GiftExtraDecks.GetValue(recipient, CreateGiftExtraDeck);
+        if (!ReferenceEquals(target._extraDeckCombat, recipient.Creature.CombatState))
+            return;
+
+        if (GetFusionCore(previous) is { } source)
+        {
+            source.ClearTrackedExtraDeckSummon(card);
+            source._physicalExtraDeckIdentities.Remove(card);
+        }
+
+        card.ExtraDeckOwnedEntryIndex = -1;
+        target._physicalExtraDeckIdentities[card] = new ExtraDeckIdentity(target._extraDeckCombat, ++target._nextCombatEntryId);
+    }
+
+    internal static Task SettleGiftExtraDeckPileChange(CardModel card, PileType oldPile, AbstractModel source) =>
+        card is XyzMonsterCard && GetGiftCore(card.Owner) is { } core
+            ? core.AfterCardChangedPiles(card, oldPile, source)
+            : Task.CompletedTask;
+
+    internal static Task SettleGiftExtraDeckExhaustion(PlayerChoiceContext ctx, CardModel card, bool causedByEthereal) =>
+        card is XyzMonsterCard && NativeExhaustSettlementPatch.ExhaustingPlayer(card) is { } player
+            && GetGiftCore(player) is { } core
+            ? core.AfterCardExhausted(ctx, card, causedByEthereal)
+            : Task.CompletedTask;
+
+    private static ThermalVortexCore GetGiftCore(Player player) =>
+        player?.GetRelic<ThermalVortexCore>() is null ? GetFusionCore(player) : null;
 
     private void RegisterCombatCore()
     {
@@ -574,21 +665,25 @@ public class ThermalVortexCore : ThermalVortexRelic
 
     public override async Task AfterCardExhausted(PlayerChoiceContext ctx, CardModel card, bool causedByEthereal)
     {
-        if (card is null)
+        if (card is null || !ReferenceEquals(NativeExhaustSettlementPatch.ExhaustingPlayer(card), Owner))
             return;
 
-        if (await TryRestoreTrackedExtraDeckSummon(ctx, card))
-            return;
-
-        if (card.Owner == Owner
-            && card is XyzMonsterCard { CurrentUpgradeLevel: > 0 } returningMonster
-            && card is EvilExodia or ExodiaGuardian)
+        if (NativeExhaustSettlementPatch.CanClaimCard(card, Owner))
         {
-            await ReturnDepartedMonsterToExtraDeck(returningMonster);
-            return;
+            if (await TryRestoreTrackedExtraDeckSummon(ctx, card))
+                return;
+
+            if (card is XyzMonsterCard { CurrentUpgradeLevel: > 0 } returningMonster
+                && card is EvilExodia or ExodiaGuardian)
+            {
+                await MonsterSummonEffects.AfterEffect(ctx, Owner, this,
+                    () => ReturnDepartedMonsterToExtraDeck(returningMonster),
+                    MonsterSummonEffects.CaptureStay(returningMonster));
+                return;
+            }
         }
 
-        if (card.Owner != Owner || GetXyzMonsterType(card) != typeof(CircuitTalismanBeast))
+        if (GetXyzMonsterType(card) != typeof(CircuitTalismanBeast))
             return;
 
         var consumedBlock = card is CircuitTalismanBeast talisman
@@ -601,6 +696,11 @@ public class ThermalVortexCore : ThermalVortexRelic
 
     public override async Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
     {
+        // Observe the committed return, not previews of the destination.
+        if (this is AncientThermalVortexCore && card is XyzSummon && card.Owner == Owner
+            && oldPileType == PileType.Play && card.Pile?.Type == PileType.Hand)
+            DuelRelicVisuals.Pulse(this);
+
         if (card is not XyzMonsterCard summon || card.Owner != Owner)
             return;
 
@@ -662,6 +762,9 @@ public class ThermalVortexCore : ThermalVortexRelic
         var selection = await ChooseExtraDeckSummonBeforeCommit(ctx, mode, allowSkip: allowSkip);
         if (selection is null || !isMaterialUseValid())
             return false;
+        var payments = CaptureMaterialPayments(selection.Materials, mode, isMaterialUseValid);
+        if (payments is null)
+            return false;
 
         var summon = CreateXyzMonster(selection.Entry);
         if (summon is null)
@@ -670,6 +773,14 @@ public class ThermalVortexCore : ThermalVortexRelic
         summon.Materials = selection.Materials.Count;
         if (summon is WingedDragonOfRaSphereMode sphereMode)
             sphereMode.CaptureMaterialHealth(selection.Materials);
+        if (summon is FavoriteContact contact
+            && (!await contact.PrepareGift(ctx) || !isMaterialUseValid()))
+        {
+            _physicalExtraDeckIdentities.Remove(summon);
+            await EffectTargeting.RemoveUncommittedTransientCard(summon);
+            return false;
+        }
+
         PrepareSummonedXyz(summon);
         if (!RemoveExtraDeckEntry(selection.EntryIndex, selection.Entry))
         {
@@ -680,27 +791,21 @@ public class ThermalVortexCore : ThermalVortexRelic
         TrackExtraDeckSummon(summon, selection.Entry, selection.EntryIndex);
 
         var summoned = false;
+        await using var stage = MonsterSummonEffects.BeginBoardChange(Owner.Creature.CombatState, ctx);
         try
         {
             MillenniumResolution.PrepareSummonCount(summon);
             var materialVisuals = FusionMaterialVisualSnapshot.Capture(selection.Materials);
             using (MonsterFieldService.ReserveCapacitySlots(Owner))
-                await MoveMaterials(ctx, selection.Materials, mode, isMaterialUseValid);
+                if (!await MoveMaterials(ctx, payments, mode, isMaterialUseValid))
+                    return false;
 
             if (!isMaterialUseValid() || !CanPlaySummonedXyz(summon))
                 return false;
 
             var summonTarget = ResolveXyzTargetForPlay(ctx, summon);
-            await ThermalVortexCombatVfx.PlaySafeAsync(
-                nameof(FusionSummonVfx),
-                () => FusionSummonVfx.PlayAsync(summon, materialVisuals, summonTarget));
-
-            if (!isMaterialUseValid())
-                return false;
-
-            // Every fusion belongs to the current effect queue. Synchronize its
-            // target and wait for field entry without using the local hand UI.
-            summoned = await PlayReservedSummonedXyz(ctx, summon, selection.Entry, summonTarget);
+            summoned = await PlayFusionSummon(
+                ctx, summon, selection.Entry, summonTarget, materialVisuals, isMaterialUseValid);
 
             if (summoned && summon is WingedDragonOfRaSphereMode)
                 MonsterFieldService.MoveMonsterToLeftByCardEffect(summon);
@@ -763,7 +868,8 @@ public class ThermalVortexCore : ThermalVortexRelic
         return entry is null
             ? Task.FromResult(false)
             : SummonReservedExtraDeck(ctx, entry, reservation.Index, reservation.Materials,
-                restoreEntryOnPreTrackFailure: true, materialVisuals: reservation.MaterialVisuals);
+                restoreEntryOnPreTrackFailure: true, materialVisuals: reservation.MaterialVisuals,
+                millenniumCount: reservation.MillenniumCount);
     }
 
     internal bool IsCurrentReservation(ExtraDeckReservation reservation) =>
@@ -799,7 +905,8 @@ public class ThermalVortexCore : ThermalVortexRelic
         int index,
         int materials,
         bool restoreEntryOnPreTrackFailure,
-        FusionMaterialVisualSnapshot materialVisuals = null)
+        FusionMaterialVisualSnapshot materialVisuals = null,
+        int? millenniumCount = null)
     {
         EnsureCombatEntryIdentity(entry);
         if (!IsCurrentCombatEntry(entry))
@@ -837,17 +944,12 @@ public class ThermalVortexCore : ThermalVortexRelic
             if (!canPlay)
                 return false;
 
-            MillenniumResolution.PrepareSummonCount(summon);
+            MillenniumResolution.PrepareSummonCount(summon, millenniumCount);
             TrackExtraDeckSummon(summon, entry, index);
             tracked = true;
             var summonTarget = ResolveXyzTargetForPlay(ctx, summon);
-            await ThermalVortexCombatVfx.PlaySafeAsync(
-                nameof(FusionSummonVfx),
-                () => FusionSummonVfx.PlayAsync(summon, materialVisuals, summonTarget));
-
-            if (!IsCurrentCombatEntry(entry))
-                return false;
-            played = await PlayReservedSummonedXyz(ctx, summon, entry, summonTarget);
+            played = await PlayFusionSummon(
+                ctx, summon, entry, summonTarget, materialVisuals, () => IsCurrentCombatEntry(entry));
             if (played && summon is WingedDragonOfRaSphereMode)
                 MonsterFieldService.MoveMonsterToLeftByCardEffect(summon);
             return played;
@@ -909,7 +1011,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     }
 
     public Task<bool> ConsumeExtraDeckCard() =>
-        ConsumeExtraDeckCard(new BlockingPlayerChoiceContext());
+        ConsumeExtraDeckCard(new AutomaticPlayerChoiceContext());
 
     public async Task<bool> ConsumeExtraDeckCard(PlayerChoiceContext ctx)
     {
@@ -925,6 +1027,9 @@ public class ThermalVortexCore : ThermalVortexRelic
 
     internal IReadOnlyList<XyzMonsterCard> GetExtraDeckConsumeChoices() =>
         BuildExtraDeckConsumeChoices();
+
+    internal bool IsCurrentConsumeChoice(XyzMonsterCard card) =>
+        card is not null && TryGetCombatExtraDeckEntry(card, out _, out _);
 
     internal async Task<bool> ConsumeSelectedExtraDeckCard(
         PlayerChoiceContext ctx,
@@ -957,7 +1062,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     }
 
     public Task<int> ConsumeRandomExtraDeckCards(int count) =>
-        ConsumeRandomExtraDeckCards(new BlockingPlayerChoiceContext(), count);
+        ConsumeRandomExtraDeckCards(new AutomaticPlayerChoiceContext(), count);
 
     public async Task<int> ConsumeRandomExtraDeckCards(PlayerChoiceContext ctx, int count)
     {
@@ -970,7 +1075,8 @@ public class ThermalVortexCore : ThermalVortexRelic
 
         var consumed = 0;
         var consumedEntryIds = new HashSet<long>();
-        for (var i = 0; i < count; i++)
+        var isValid = MonsterFieldService.CaptureMaterialUseValidity(Owner);
+        for (var i = 0; i < count && isValid(); i++)
         {
             // An exhaust effect may immediately return this same entry. A
             // multi-card payment still consumes distinct combat identities.
@@ -1036,10 +1142,12 @@ public class ThermalVortexCore : ThermalVortexRelic
             boundedMaximum);
         if (selection is null || !isMaterialUseValid())
             return false;
+        var payments = CaptureMaterialPayments(selection.Materials, ExtraDeckSummonMode.FutureFusion, isMaterialUseValid);
+        if (payments is null)
+            return false;
 
         var serializedEntry = SerializeExtraDeckEntry(selection.Entry);
-        if (string.IsNullOrWhiteSpace(serializedEntry)
-            || !RemoveExtraDeckEntry(selection.EntryIndex, selection.Entry))
+        if (string.IsNullOrWhiteSpace(serializedEntry))
             return false;
 
         var reservation = new ExtraDeckReservation(
@@ -1050,14 +1158,17 @@ public class ThermalVortexCore : ThermalVortexRelic
             selection.Entry.CombatEntryId,
             selection.Entry.Combat,
             selection.Entry.DevourSnapshot,
-            FusionMaterialVisualSnapshot.Capture(selection.Materials));
+            FusionMaterialVisualSnapshot.Capture(selection.Materials),
+            MillenniumSeries.CountTotal(Owner));
+        if (!RemoveExtraDeckEntry(selection.EntryIndex, selection.Entry))
+            return false;
+
+        await using var chain = MonsterSummonEffects.BeginBoardChange(Owner.Creature.CombatState, ctx);
         var reservationBound = false;
         try
         {
-            await MonsterFieldService.SendToExhaust(
-                ctx, selection.Materials, this, MonsterFieldLeaveReason.FusionMaterial);
-
-            if (!isMaterialUseValid())
+            if (!await MoveMaterials(ctx, payments, ExtraDeckSummonMode.FutureFusion, isMaterialUseValid)
+                || !isMaterialUseValid())
                 return false;
 
             await ThermalVortexCommandCompat.ApplyPower<FutureFusionPower>(ctx, Owner.Creature, 1, Owner.Creature, null, false);
@@ -1115,7 +1226,8 @@ public class ThermalVortexCore : ThermalVortexRelic
         return cards is { Count: > 0 } && cards.All(IsExtraDeckDisplayCard);
     }
 
-    public override bool ShouldAddToDeck(CardModel card) => !TryGrantOwnedExtraDeckCard(card);
+    public override bool ShouldAddToDeck(CardModel card) =>
+        card is not FavoriteContact && !TryGrantOwnedExtraDeckCard(card);
 
     internal bool TryGrantOwnedExtraDeckCard(CardModel card)
     {
@@ -1166,6 +1278,34 @@ public class ThermalVortexCore : ThermalVortexRelic
             summon.Owner,
             summon,
             excludeFromCardPlayCount: true);
+
+    private async Task<bool> PlayFusionSummon(
+        PlayerChoiceContext ctx,
+        XyzMonsterCard summon,
+        ExtraDeckEntry entry,
+        Creature preferredTarget,
+        FusionMaterialVisualSnapshot materialVisuals,
+        Func<bool> isOperationValid)
+    {
+        using var placement = MonsterFieldService.ReservePlacement(summon);
+        var playAfterCommit = RunManager.Instance?.NetService?.Type
+            is NetGameType.Host or NetGameType.Client or NetGameType.Replay;
+        Task Present() => ThermalVortexCombatVfx.PlaySafeAsync(
+            nameof(FusionSummonVfx),
+            () => FusionSummonVfx.PlayAsync(summon, materialVisuals, preferredTarget));
+
+        if (!playAfterCommit)
+            await Present();
+
+        if (!isOperationValid())
+            return false;
+
+        var played = await PlayReservedSummonedXyz(ctx, summon, entry, preferredTarget);
+        if (played && playAfterCommit)
+            _ = Present();
+
+        return played;
+    }
 
     private async Task<bool> PlayReservedSummonedXyz(
         PlayerChoiceContext ctx,
@@ -1234,6 +1374,7 @@ public class ThermalVortexCore : ThermalVortexRelic
 
     private static void PrepareSummonedXyz(XyzMonsterCard summon)
     {
+        summon.SummonedEffectMaterialCount = GoddessSkirt.EffectMaterials(summon);
         summon.PrepareForExtraDeckPlayCost();
         summon.WasExtraSummonedThisTurn = true;
     }
@@ -1248,7 +1389,11 @@ public class ThermalVortexCore : ThermalVortexRelic
         {
             try
             {
-                ApplyEntryState(card, entry);
+                if (!TryApplyEntryState(card, entry))
+                {
+                    card.RemoveFromState();
+                    return null;
+                }
                 CyberDevourState.RestoreCombatSnapshot(card, entry.DevourSnapshot);
                 _physicalExtraDeckIdentities[card] = new ExtraDeckIdentity(entry.Combat, entry.CombatEntryId);
             }
@@ -1319,6 +1464,9 @@ public class ThermalVortexCore : ThermalVortexRelic
         if (type == typeof(ExodiaGuardian))
             return Owner.Creature.CombatState.CreateCard<ExodiaGuardian>(Owner);
 
+        if (type == typeof(FavoriteContact))
+            return Owner.Creature.CombatState.CreateCard<FavoriteContact>(Owner);
+
         return null;
     }
 
@@ -1375,6 +1523,9 @@ public class ThermalVortexCore : ThermalVortexRelic
         if (card is ExodiaGuardian)
             return typeof(ExodiaGuardian);
 
+        if (card is FavoriteContact)
+            return typeof(FavoriteContact);
+
         if (card.Id.Entry == ModelDb.Card<Vortex>().Id.Entry)
             return typeof(Vortex);
 
@@ -1426,6 +1577,9 @@ public class ThermalVortexCore : ThermalVortexRelic
         if (card.Id.Entry == ModelDb.Card<ExodiaGuardian>().Id.Entry)
             return typeof(ExodiaGuardian);
 
+        if (card.Id.Entry == ModelDb.Card<FavoriteContact>().Id.Entry)
+            return typeof(FavoriteContact);
+
         return null;
     }
 
@@ -1449,6 +1603,7 @@ public class ThermalVortexCore : ThermalVortexRelic
             _ when type == typeof(MillenniumMasterKey) => 2,
             _ when type == typeof(EvilExodia) => 2,
             _ when type == typeof(ExodiaGuardian) => 2,
+            _ when type == typeof(FavoriteContact) => 0,
             _ => int.MaxValue
         };
 
@@ -1652,6 +1807,7 @@ public class ThermalVortexCore : ThermalVortexRelic
             _ when type == typeof(MillenniumMasterKey) => MillenniumMasterKeySaveId,
             _ when type == typeof(EvilExodia) => EvilExodiaSaveId,
             _ when type == typeof(ExodiaGuardian) => ExodiaGuardianSaveId,
+            _ when type == typeof(FavoriteContact) => FavoriteContactSaveId,
             _ => null
         };
 
@@ -1675,34 +1831,47 @@ public class ThermalVortexCore : ThermalVortexRelic
             MillenniumMasterKeySaveId => typeof(MillenniumMasterKey),
             EvilExodiaSaveId => typeof(EvilExodia),
             ExodiaGuardianSaveId => typeof(ExodiaGuardian),
+            FavoriteContactSaveId => typeof(FavoriteContact),
             _ => null
         };
 
-    private static CardModel CreateXyzRewardCard(RunState runState, Player player, Type type) =>
-        type switch
+    private static bool HasCloneEnchantment(ExtraDeckEntry entry) =>
+        entry.Enchantment is { } enchantment
+        && enchantment.Id == ModelDb.Enchantment<MegaCrit.Sts2.Core.Models.Enchantments.Clone>().Id;
+
+    internal bool HasRestSiteCloneTargets => _ownedExtraDeck.Any(HasCloneEnchantment);
+
+    public override bool TryModifyRestSiteOptions(Player player, ICollection<RestSiteOption> options)
+    {
+        // RunState only visits enchantments in the main deck.
+        if (!ReferenceEquals(player, Owner) || options.OfType<CloneRestSiteOption>().Any()
+            || !HasRestSiteCloneTargets)
+            return false;
+
+        options.Add(new CloneRestSiteOption(player));
+        return true;
+    }
+
+    internal Action CaptureRestSiteClones()
+    {
+        var copies = _ownedExtraDeck.Where(HasCloneEnchantment).Select(entry => entry.CloneOwned()).ToArray();
+        if (copies.Length == 0)
+            return null;
+
+        var player = Owner;
+        var room = player.RunState.CurrentRoom;
+        var owned = _ownedExtraDeck;
+        return () =>
         {
-            _ when type == typeof(Vortex) => runState.CreateCard<Vortex>(player),
-            _ when type == typeof(Detonation) => runState.CreateCard<Detonation>(player),
-            _ when type == typeof(CircuitTalismanBeast) => runState.CreateCard<CircuitTalismanBeast>(player),
-            _ when type == typeof(FullArmorThunderLance) => runState.CreateCard<FullArmorThunderLance>(player),
-            _ when type == typeof(DormantMagneticFieldBeast) => runState.CreateCard<DormantMagneticFieldBeast>(player),
-            _ when type == typeof(BrilliantRebootKnight) => runState.CreateCard<BrilliantRebootKnight>(player),
-            _ when type == typeof(DivineArsenalFurnaceGod) => runState.CreateCard<DivineArsenalFurnaceGod>(player),
-            _ when type == typeof(ChimeratechOverdragon) => runState.CreateCard<ChimeratechOverdragon>(player),
-            _ when type == typeof(Relinquished) => runState.CreateCard<Relinquished>(player),
-            _ when type == typeof(CyberEndDragon) => runState.CreateCard<CyberEndDragon>(player),
-            _ when type == typeof(CyberDragonInfinity) => runState.CreateCard<CyberDragonInfinity>(player),
-            _ when type == typeof(WingedDragonOfRaSphereMode) => runState.CreateCard<WingedDragonOfRaSphereMode>(player),
-            _ when type == typeof(MillenniumGrandThief) => runState.CreateCard<MillenniumGrandThief>(player),
-            _ when type == typeof(ExodiaSummoner) => runState.CreateCard<ExodiaSummoner>(player),
-            _ when type == typeof(MillenniumMasterKey) => runState.CreateCard<MillenniumMasterKey>(player),
-            _ when type == typeof(EvilExodia) => runState.CreateCard<EvilExodia>(player),
-            _ when type == typeof(ExodiaGuardian) => runState.CreateCard<ExodiaGuardian>(player),
-            _ => null
+            if (ReferenceEquals(player.RunState.CurrentRoom, room)
+                && ReferenceEquals(player.GetRelic<ThermalVortexCore>(), this)
+                && ReferenceEquals(_ownedExtraDeck, owned))
+                owned.AddRange(copies);
         };
+    }
 
     internal bool HasUpgradeableExtraDeckCard =>
-        _ownedExtraDeck.Any(entry => CreateXyzMonsterPreview(entry)?.IsUpgradable == true);
+        _ownedExtraDeck.Any(entry => CreateXyzMonsterPreview(entry, Owner)?.IsUpgradable == true);
 
     internal object GetOwnedExtraDeckEntryIdentity(int index) =>
         index >= 0 && index < _ownedExtraDeck.Count ? _ownedExtraDeck[index] : null;
@@ -1732,23 +1901,11 @@ public class ThermalVortexCore : ThermalVortexRelic
     private static int ReindexOwnedEntryAfterRemoval(int ownedIndex, int removedIndex) =>
         ownedIndex == removedIndex ? -1 : ownedIndex > removedIndex ? ownedIndex - 1 : ownedIndex;
 
-    internal IReadOnlyList<CardModel> CreateSelectionProxyCards(RunState runState)
+    internal XyzMonsterCard CreateSelectionProxyCard(int index)
     {
-        var cards = new List<CardModel>();
-        for (var index = 0; index < _ownedExtraDeck.Count; index++)
-        {
-            var card = CreateXyzMonsterProxy(runState, _ownedExtraDeck[index]);
-            if (card is null)
-                continue;
-
-            card.ExtraDeckUpgradeIndex = index;
-            card.ExtraDeckEnchantmentIndex = index;
-            card.IsExtraDeckUpgradeProxy = true;
-            card.IsExtraDeckEnchantmentProxy = true;
-            cards.Add(card);
-        }
-
-        return cards;
+        // The native selection synchronizes deck indices. Its temporary cards
+        // only need an owner and a deck position, not a RunState registration.
+        return CreateXyzMonsterPreview(_ownedExtraDeck[index], Owner);
     }
 
     internal bool TryUpdateExtraDeckUpgrade(int index, int upgradeLevel)
@@ -1963,16 +2120,23 @@ public class ThermalVortexCore : ThermalVortexRelic
             return false;
         }
 
-        // From this point the consume is committed. Do not restore the virtual
-        // entry or fake a second pile move if the native hook chain fails or a
-        // legitimate exhaust listener redirects the card.
+        // A listener may legitimately summon or recover the card immediately.
+        // Confirm the actual native payment, not its final pile or history alone.
         try
         {
-            await CardCmd.Exhaust(
-                ctx ?? new BlockingPlayerChoiceContext(),
-                card,
-                false,
-                false);
+            if (!await ExhaustPayment.TryExhaust(ctx ?? new AutomaticPlayerChoiceContext(), Owner, card, PileType.Discard))
+            {
+                if (ReferenceEquals(card.Owner, Owner) && IsActuallyInPile(card, PileType.Discard))
+                {
+                    await CleanupUncommittedExtraDeckCard(card);
+                    if (card.HasBeenRemovedFromState)
+                    {
+                        _physicalExtraDeckIdentities.Remove(card);
+                        RestoreExtraDeckEntry(index, entry);
+                    }
+                }
+                return false;
+            }
         }
         catch (Exception ex)
         {
@@ -2100,24 +2264,6 @@ public class ThermalVortexCore : ThermalVortexRelic
         _trackedExtraDeckSummons.Remove(summon);
     }
 
-    private async Task StageCyberloadMaterialForReturn(XyzMonsterCard material)
-    {
-        if (material is null
-            || material.Owner != Owner
-            || material.HasBeenRemovedFromState
-            || material.Pile?.IsCombatPile != true)
-        {
-            return;
-        }
-
-        // Leave the field while keeping the same live combat entity available
-        // to resolved material effects, such as Fara summoning its host again.
-        // This is only a pile move, never a new exhaust event or a rollback.
-        ClearTrackedExtraDeckSummon(material);
-        MonsterFieldService.UnmarkPending(material);
-        await CardPileCmd.Add(material, PileType.Discard, CardPilePosition.Top, this, false);
-    }
-
     internal static Task<bool> ReturnToExtraDeck(XyzMonsterCard card) =>
         TryGetCore(card?.Owner)?.ReturnDepartedMonsterToExtraDeck(card) ?? Task.FromResult(false);
 
@@ -2189,7 +2335,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     {
         try
         {
-            return player?.GetRelic<ThermalVortexCore>();
+            return GetFusionCore(player);
         }
         catch
         {
@@ -2260,20 +2406,12 @@ public class ThermalVortexCore : ThermalVortexRelic
         var card = CreateXyzMonsterPreview(entry.MonsterType, owner);
         if (card is not null)
         {
-            ApplyEntryState(card, entry);
+            if (!TryApplyEntryState(card, entry))
+                return null;
             CyberDevourState.AttachCombatPreviewSnapshot(card, entry.DevourSnapshot);
             if (IsCurrentCombatEntry(entry))
                 _previewExtraDeckIdentities.Add(card, new ExtraDeckIdentity(entry.Combat, entry.CombatEntryId));
         }
-
-        return card;
-    }
-
-    private XyzMonsterCard CreateXyzMonsterProxy(RunState runState, ExtraDeckEntry entry)
-    {
-        var card = CreateXyzRewardCard(runState, Owner, entry.MonsterType) as XyzMonsterCard;
-        if (card is not null)
-            ApplyEntryState(card, entry);
 
         return card;
     }
@@ -2331,12 +2469,14 @@ public class ThermalVortexCore : ThermalVortexRelic
         if (type == typeof(ExodiaGuardian))
             return CreateChoice<ExodiaGuardian>(owner);
 
+        if (type == typeof(FavoriteContact))
+            return CreateChoice<FavoriteContact>(owner);
+
         return null;
     }
 
     private bool CanChooseXyzType(Type type) =>
         (Owner?.Creature.HasPower<DormantMagneticFieldPower>() != true || !IsAttackExtraDeckType(type))
-        && (type != typeof(BrilliantRebootKnight) || BrilliantRebootKnight.IsRebootConditionMet(Owner))
         && (type != typeof(Relinquished) || CanChooseRelinquished())
         && (type != typeof(WingedDragonOfRaSphereMode) || CanChooseRaSphereMode());
 
@@ -2391,7 +2531,9 @@ public class ThermalVortexCore : ThermalVortexRelic
             if (choice is null)
                 continue;
 
-            if (!TryCreateMaterialSelectionPlan(
+            if (choice is FavoriteContact
+                ? !CanChooseLifeFusion(choice, mode)
+                : !TryCreateMaterialSelectionPlan(
                     choice,
                     mode,
                     materialChoices,
@@ -2408,6 +2550,12 @@ public class ThermalVortexCore : ThermalVortexRelic
 
         return choices;
     }
+
+    private bool CanChooseLifeFusion(XyzMonsterCard choice, ExtraDeckSummonMode mode) =>
+        mode != ExtraDeckSummonMode.FutureFusion
+        && Owner?.Creature is { IsAlive: true, CombatState: not null }
+        && Owner.RunState.Players.Any(player => player != Owner && player.Creature.IsAlive)
+        && MonsterFieldService.CanPlaceOnField(choice);
 
     private List<XyzMonsterCard> BuildExtraDeckConsumeChoices(
         Func<XyzMonsterCard, bool> predicate = null)
@@ -2486,46 +2634,53 @@ public class ThermalVortexCore : ThermalVortexRelic
             identity.EntryId, identity.Combat, CyberDevourState.CaptureCombatSnapshot(card));
     }
 
-    private static void ApplyEntryState(CardModel card, ExtraDeckEntry entry)
+    private static bool TryApplyEntryState(XyzMonsterCard card, ExtraDeckEntry entry)
     {
+        // Match CardModel.FromSerializable: enchant, recalculate, then upgrade.
+        // A broken proxy must never be able to overwrite the saved enchantment.
+        if (entry.Enchantment is { } saved)
+        {
+            try
+            {
+                var enchantment = EnchantmentModel.FromSerializable(CloneSerializableEnchantment(saved));
+                if (enchantment is null || enchantment.Id != saved.Id)
+                    throw new InvalidDataException($"Missing Extra Deck enchantment {saved.Id}.");
+                card.EnchantInternal(enchantment, saved.Amount);
+                card.Enchantment.ModifyCard();
+                card.FinalizeUpgradeInternal();
+            }
+            catch (Exception ex)
+            {
+                MainFile.Logger.Info($"ExtraDeck enchantment apply failed card={card.GetType().Name} error={ex}");
+                return false;
+            }
+        }
+
         ApplyUpgradeLevel(card, entry.UpgradeLevel);
-        ApplyEnchantment(card, entry.Enchantment);
-        if (card is XyzMonsterCard xyz)
-            xyz.ExtraDeckOwnedEntryIndex = entry.OwnedEntryIndex;
-    }
-
-    private static void ApplyEnchantment(CardModel card, SerializableEnchantment serializedEnchantment)
-    {
-        if (card is null || !HasSerializableEnchantment(serializedEnchantment))
-            return;
-
-        try
-        {
-            var enchantment = EnchantmentModel.FromSerializable(CloneSerializableEnchantment(serializedEnchantment));
-            if (enchantment is not null)
-                card.EnchantInternal(enchantment, serializedEnchantment.Amount);
-        }
-        catch (Exception ex)
-        {
-            MainFile.Logger.Info($"ExtraDeck enchantment apply failed card={card.GetType().Name} error={ex}");
-        }
+        card.ExtraDeckOwnedEntryIndex = entry.OwnedEntryIndex;
+        return true;
     }
 
     private Task<CardSelectionResult<XyzMonsterCard>> ChooseXyzMonster(
         PlayerChoiceContext ctx,
         IReadOnlyList<XyzMonsterCard> choices,
         bool allowBack,
-        bool allowSkip) =>
-        CardSelectionHelper.ChooseManyWithBack(
+        bool allowSkip)
+    {
+        // A mandatory one-of-one selection normally bypasses the grid.
+        // Sacrificing the player always requires a presented, optional choice.
+        var offerLife = choices.Any(card => card is FavoriteContact);
+        return CardSelectionHelper.ChooseManyWithBack(
             ctx,
             Owner,
             choices,
             "THERMALVORTEX-XYZ_SUMMON.selectionPrompt",
-            min: allowSkip ? 0 : 1,
+            min: allowSkip || offerLife ? 0 : 1,
             max: 1,
-            allowBack: allowBack,
-            automatedSelectionCount: 1,
-            requireManualConfirmation: allowSkip);
+            allowBack: allowBack || offerLife,
+            automatedSelectionCount: offerLife ? 0 : 1,
+            requireManualConfirmation: allowSkip || offerLife);
+    }
 
     private void ShowUnavailableFusion(ExtraDeckSummonMode mode)
     {
@@ -2578,6 +2733,7 @@ public class ThermalVortexCore : ThermalVortexRelic
         var presentedHistory = new List<ExtraDeckSelectionStage>();
         var stage = ExtraDeckSelectionStage.Monster;
         XyzMonsterCard chosen = null;
+        CardModel requiredCyberMaterial = null;
         IReadOnlyList<CardModel> requiredFieldMaterials = [];
 
         while (true)
@@ -2585,6 +2741,10 @@ public class ThermalVortexCore : ThermalVortexRelic
             if (stage == ExtraDeckSelectionStage.Monster)
             {
                 var monsterChoices = BuildXyzChoices(mode, maximumMaterialsOverride);
+                if (IsAutomatedChoiceContext(ctx)
+                    && monsterChoices.RemoveAll(card => card is FavoriteContact) > 0
+                    && monsterChoices.Count == 0)
+                    return new ExtraDeckPrecommitResult(ExtraDeckPrecommitOutcome.Skipped, null);
                 if (monsterChoices.Count == 0)
                 {
                     ShowUnavailableFusion(mode);
@@ -2609,12 +2769,25 @@ public class ThermalVortexCore : ThermalVortexRelic
                         ExtraDeckPrecommitOutcome.Skipped,
                         null);
 
+                if (chosen is FavoriteContact)
+                {
+                    if (!monsterSelection.WasPresented || IsAutomatedChoiceContext(ctx))
+                        return new ExtraDeckPrecommitResult(ExtraDeckPrecommitOutcome.Skipped, null);
+                    return TryCreateExtraDeckSummonSelection(
+                        chosen, mode, [], maximumMaterialsOverride, out var lifeFusion)
+                        ? new ExtraDeckPrecommitResult(ExtraDeckPrecommitOutcome.Completed, lifeFusion)
+                        : new ExtraDeckPrecommitResult(ExtraDeckPrecommitOutcome.SelectionInvalidated, null);
+                }
+
+                requiredCyberMaterial = null;
                 requiredFieldMaterials = [];
                 RecordPresentedStage(
                     presentedHistory,
                     ExtraDeckSelectionStage.Monster,
                     monsterSelection.WasPresented);
-                stage = ExtraDeckSelectionStage.RequiredFieldMaterials;
+                stage = chosen is CyberEndDragon && !IsAutomatedChoiceContext(ctx)
+                    ? ExtraDeckSelectionStage.RequiredCyberMaterial
+                    : ExtraDeckSelectionStage.RequiredFieldMaterials;
                 continue;
             }
 
@@ -2624,13 +2797,45 @@ public class ThermalVortexCore : ThermalVortexRelic
                     null);
 
             var materialChoices = GetMaterialCandidates(mode);
+            if (stage == ExtraDeckSelectionStage.RequiredCyberMaterial)
+            {
+                var cyberChoices = materialChoices.Where(CyberSeries.IsCyberMonster)
+                    .Where(material => TryCreateMaterialSelectionPlan(
+                        chosen, mode, materialChoices, maximumMaterialsOverride, out _, material))
+                    .ToList();
+                var cyberSelection = await ChooseMaterials(
+                    ctx,
+                    cyberChoices,
+                    1,
+                    1,
+                    allowBack: presentedHistory.Count > 0,
+                    promptKey: "THERMALVORTEX-CYBER_END_DRAGON.materialPrompt",
+                    sourceCard: chosen,
+                    fixedMaterials: []);
+                if (cyberSelection.WentBack && TryReturnToPreviousPresentedStage(
+                        presentedHistory, ref stage, ref chosen, ref requiredCyberMaterial, ref requiredFieldMaterials))
+                {
+                    await Task.Yield();
+                    continue;
+                }
+
+                requiredCyberMaterial = cyberSelection.FirstOrDefault;
+                if (!cyberSelection.Confirmed || requiredCyberMaterial is null)
+                    return new ExtraDeckPrecommitResult(ExtraDeckPrecommitOutcome.SelectionInvalidated, null);
+
+                RecordPresentedStage(presentedHistory, stage, cyberSelection.WasPresented);
+                stage = ExtraDeckSelectionStage.RequiredFieldMaterials;
+                continue;
+            }
+
             if (materialChoices.Count == 0
                 || !TryCreateMaterialSelectionPlan(
                     chosen,
                     mode,
                     materialChoices,
                     maximumMaterialsOverride,
-                    out var plan))
+                    out var plan,
+                    requiredCyberMaterial))
             {
                 ShowUnavailableFusion(mode);
                 return new ExtraDeckPrecommitResult(
@@ -2693,6 +2898,7 @@ public class ThermalVortexCore : ThermalVortexRelic
                             presentedHistory,
                             ref stage,
                             ref chosen,
+                            ref requiredCyberMaterial,
                             ref requiredFieldMaterials))
                     {
                         return new ExtraDeckPrecommitResult(
@@ -2767,6 +2973,7 @@ public class ThermalVortexCore : ThermalVortexRelic
                             presentedHistory,
                             ref stage,
                             ref chosen,
+                            ref requiredCyberMaterial,
                             ref requiredFieldMaterials))
                     {
                         return new ExtraDeckPrecommitResult(
@@ -2822,17 +3029,18 @@ public class ThermalVortexCore : ThermalVortexRelic
         out ExtraDeckSummonSelection selection)
     {
         selection = null;
-        if (chosen is null || materials is null || materials.Count == 0)
+        if (chosen is null || materials is null)
             return false;
 
-        var currentMaterialChoices = GetMaterialCandidates(mode);
         if (!TryGetCombatExtraDeckEntry(chosen, out var entryIndex, out var entry)
-            || !IsLegalMaterialCombination(
+            || (chosen is FavoriteContact
+                ? materials.Count != 0 || !CanChooseLifeFusion(chosen, mode)
+                : materials.Count == 0 || !IsLegalMaterialCombination(
                 chosen,
                 mode,
                 materials,
-                currentMaterialChoices,
-                maximumMaterialsOverride))
+                GetMaterialCandidates(mode),
+                maximumMaterialsOverride)))
         {
             MainFile.Logger.Info(
                 $"ExtraDeck material selection became invalid mode={mode} summon={chosen.GetType().Name}");
@@ -2856,6 +3064,7 @@ public class ThermalVortexCore : ThermalVortexRelic
         IList<ExtraDeckSelectionStage> presentedHistory,
         ref ExtraDeckSelectionStage stage,
         ref XyzMonsterCard chosen,
+        ref CardModel requiredCyberMaterial,
         ref IReadOnlyList<CardModel> requiredFieldMaterials)
     {
         if (presentedHistory.Count == 0)
@@ -2870,6 +3079,11 @@ public class ThermalVortexCore : ThermalVortexRelic
         {
             case ExtraDeckSelectionStage.Monster:
                 chosen = null;
+                requiredCyberMaterial = null;
+                requiredFieldMaterials = [];
+                break;
+            case ExtraDeckSelectionStage.RequiredCyberMaterial:
+                requiredCyberMaterial = null;
                 requiredFieldMaterials = [];
                 break;
             case ExtraDeckSelectionStage.RequiredFieldMaterials:
@@ -2884,17 +3098,9 @@ public class ThermalVortexCore : ThermalVortexRelic
         PlayerChoiceContext ctx,
         IReadOnlyList<XyzMonsterCard> choices)
     {
-        var prefs = new CardSelectorPrefs(
-            new LocString("cards", "THERMALVORTEX-EXTRA_DECK_CONSUME.selectionPrompt"),
-            1,
-            1)
-        {
-            Cancelable = false,
-            RequireManualConfirmation = false,
-            PretendCardsCanBePlayed = true
-        };
-        var selected = await CardSelectCmd.FromSimpleGrid(ctx, choices, Owner, prefs);
-        return selected?.OfType<XyzMonsterCard>().FirstOrDefault();
+        return await CardSelectionHelper.ChooseOne(ctx, Owner, choices,
+            "THERMALVORTEX-EXTRA_DECK_CONSUME.selectionPrompt",
+            cancelable: false, requireManualConfirmation: false) as XyzMonsterCard;
     }
 
     private async Task<CardSelectionResult<CardModel>> ChooseMaterials(
@@ -2964,14 +3170,14 @@ public class ThermalVortexCore : ThermalVortexRelic
 
     private IReadOnlyList<CardModel> GetMaterialCandidates(ExtraDeckSummonMode mode)
     {
-        var fieldMonsters = MonsterFieldService.GetMonsters(Owner).ToList();
+        var fieldMonsters = SharedMonsterField.GetMonsters(Owner).ToList();
         return mode switch
         {
             ExtraDeckSummonMode.FieldOnly => fieldMonsters,
             ExtraDeckSummonMode.FieldAndHand =>
                 fieldMonsters.Concat(GetPileMonsters(PileType.Hand)).ToList(),
             ExtraDeckSummonMode.CyberloadFusion =>
-                fieldMonsters.Concat(GetPileMonsters(PileType.Exhaust)).ToList(),
+                fieldMonsters.Concat(GetPileMonsters(PileType.Exhaust)).Where(CanReturnCyberloadMaterial).ToList(),
             ExtraDeckSummonMode.MiracleFusion =>
                 fieldMonsters.Concat(GetPileMonsters(PileType.Discard)).ToList(),
             ExtraDeckSummonMode.FusionGate =>
@@ -2989,61 +3195,102 @@ public class ThermalVortexCore : ThermalVortexRelic
                 .ToList()
             : [];
 
-    private async Task MoveMaterials(
+    private bool CanReturnCyberloadMaterial(CardModel card) =>
+        card is not XyzMonsterCard || GetFusionCore(card.Owner) is { } core
+        && ReferenceEquals(core._extraDeckCombat, _extraDeckCombat);
+
+    private sealed record MaterialPayment(CardModel Card, Player Controller, PileType Destination, Func<bool> IsCurrent);
+
+    private IReadOnlyList<MaterialPayment> CaptureMaterialPayments(
+        IReadOnlyList<CardModel> materials, ExtraDeckSummonMode mode, Func<bool> isMaterialUseValid)
+    {
+        var available = GetMaterialCandidates(mode).ToHashSet(new ReferenceComparer<CardModel>());
+        var combat = Owner.Creature.CombatState;
+        var payments = new List<MaterialPayment>(materials.Count);
+        foreach (var card in materials)
+        {
+            if (!available.Remove(card) || card.Owner is not { } controller || card.Pile is not { } pile)
+                return null;
+
+            var wasOnField = MonsterFieldService.IsOnField(card);
+            var sameStay = MonsterSummonEffects.CaptureStay(card);
+            var isCurrentIncarnation = wasOnField ? MonsterFieldHealthService.CaptureFieldIncarnation(card) : null;
+            var destination = mode switch
+            {
+                // Keep extra materials outside both shuffle piles until the
+                // original entity gets its chance to re-summon via Fara.
+                ExtraDeckSummonMode.CyberloadFusion when card is XyzMonsterCard => PileType.Play,
+                ExtraDeckSummonMode.CyberloadFusion => PileType.Draw,
+                ExtraDeckSummonMode.FieldOnly or ExtraDeckSummonMode.FieldAndHand
+                    => MonsterFieldService.ShouldExhaustInsteadOfDiscard(card) ? PileType.Exhaust : PileType.Discard,
+                _ => PileType.Exhaust
+            };
+
+            bool IsCurrent() => isMaterialUseValid() && sameStay()
+                && ReferenceEquals(card.Owner, controller) && ReferenceEquals(controller.Creature?.CombatState, combat)
+                && ReferenceEquals(card.Pile, pile) && (isCurrentIncarnation?.Invoke() ?? controller.Creature.IsAlive)
+                && (!wasOnField || SharedMonsterField.Contains(Owner, controller));
+            if (!IsCurrent())
+                return null;
+            payments.Add(new MaterialPayment(card, controller, destination, IsCurrent));
+        }
+
+        return mode switch
+        {
+            ExtraDeckSummonMode.FieldAndHand => payments.OrderByDescending(payment => MonsterFieldService.IsOnField(payment.Card)).ToArray(),
+            ExtraDeckSummonMode.CyberloadFusion => payments.OrderBy(payment => payment.Card is XyzMonsterCard).ToArray(),
+            _ => payments
+        };
+    }
+
+    private async Task<bool> MoveMaterials(
         PlayerChoiceContext ctx,
-        IReadOnlyList<CardModel> materials,
+        IReadOnlyList<MaterialPayment> payments,
         ExtraDeckSummonMode mode,
         Func<bool> isMaterialUseValid)
     {
-        switch (mode)
+        var paid = new List<MaterialPayment>(payments.Count);
+        var marks = DuelFieldThreads.Materials(payments.Select(payment => payment.Card));
+        foreach (var payment in payments)
         {
-            case ExtraDeckSummonMode.FieldOnly:
-                await MonsterFieldService.SendToDiscard(ctx, materials, this, MonsterFieldLeaveReason.FusionMaterial);
+            if (!await MonsterFieldService.TryPayMaterial(ctx, payment.Card, payment.Destination, this,
+                    MonsterFieldLeaveReason.FusionMaterial, payment.IsCurrent, isMaterialUseValid))
                 break;
-            case ExtraDeckSummonMode.FieldAndHand:
-                var fieldMaterials = materials.Where(MonsterFieldService.IsOnField).ToList();
-                var handMaterials = materials.Where(card => !MonsterFieldService.IsOnField(card)).ToList();
-                await MonsterFieldService.SendToDiscard(ctx, fieldMaterials, this, MonsterFieldLeaveReason.FusionMaterial);
-                if (!isMaterialUseValid())
-                    return;
-                await MonsterFieldService.SendToDiscard(
-                    ctx, handMaterials, this, MonsterFieldLeaveReason.FusionMaterial);
-                break;
-            case ExtraDeckSummonMode.CyberloadFusion:
-                var mainDeckMaterials = materials.Where(card => card is not XyzMonsterCard).ToList();
-                var extraDeckMaterials = materials.OfType<XyzMonsterCard>().Cast<CardModel>().ToList();
-                await MonsterFieldService.SendToDraw(
-                    ctx,
-                    mainDeckMaterials,
-                    this,
-                    MonsterFieldLeaveReason.FusionMaterial,
-                    CardPilePosition.Top);
-                if (!isMaterialUseValid())
-                    return;
-                await MonsterFieldService.SendToDraw(
-                    ctx,
-                    extraDeckMaterials,
-                    this,
-                    MonsterFieldLeaveReason.FusionMaterial,
-                    returnExtraDeckMaterial: StageCyberloadMaterialForReturn);
-                if (!isMaterialUseValid())
-                    return;
-                foreach (var extraMaterial in extraDeckMaterials.OfType<XyzMonsterCard>())
-                {
-                    await ReturnDepartedMonsterToExtraDeck(extraMaterial);
-                    if (!isMaterialUseValid())
-                        return;
-                }
-                if (mainDeckMaterials.Count > 0 && isMaterialUseValid())
-                    await CardPileCmd.Shuffle(ctx, Owner);
-                break;
-            case ExtraDeckSummonMode.MiracleFusion:
-                await MonsterFieldService.SendToExhaust(ctx, materials, this, MonsterFieldLeaveReason.FusionMaterial);
-                break;
-            case ExtraDeckSummonMode.FusionGate:
-                await MonsterFieldService.SendToExhaust(ctx, materials, this, MonsterFieldLeaveReason.FusionMaterial);
+
+            paid.Add(payment);
+            if (!isMaterialUseValid())
                 break;
         }
+
+        var complete = paid.Count == payments.Count;
+        if (complete)
+            DuelFieldThreads.Fuse(marks);
+        if (mode != ExtraDeckSummonMode.CyberloadFusion)
+            return complete && isMaterialUseValid();
+
+        var combat = _extraDeckCombat;
+        bool IsCurrentCombat(Player controller) => combat is not null && ReferenceEquals(controller.Creature?.CombatState, combat)
+            && CombatManager.Instance is { IsInProgress: true, IsOverOrEnding: false };
+
+        foreach (var payment in paid.Where(payment => payment.Card is XyzMonsterCard))
+        {
+            // Recovery is cleanup, including a fallen ally's shared material.
+            // It must not claim a body already recovered by its own effect.
+            if (IsCurrentCombat(payment.Controller) && ReferenceEquals(payment.Card.Owner, payment.Controller)
+                && payment.Card.Pile?.Type == PileType.Play)
+                await MonsterSummonEffects.AfterEffect(ctx, payment.Controller, this,
+                    () => ReturnToExtraDeck((XyzMonsterCard)payment.Card),
+                    MonsterSummonEffects.CaptureStay(payment.Card), allowDeadController: true);
+        }
+
+        foreach (var controller in paid.Where(payment => payment.Destination == PileType.Draw)
+                     .Select(payment => payment.Controller).Distinct(new ReferenceComparer<Player>()))
+        {
+            if (controller.Creature.IsAlive && IsCurrentCombat(controller))
+                await MonsterSummonEffects.AfterEffect(ctx, controller, this,
+                    () => CardPileCmd.Shuffle(ctx, controller));
+        }
+        return complete && isMaterialUseValid();
     }
 
     private static bool AllowsRaSphere(ExtraDeckSummonMode mode) =>
@@ -3053,14 +3300,15 @@ public class ThermalVortexCore : ThermalVortexRelic
         card is MillenniumGrandThief or ExodiaSummoner or MillenniumMasterKey;
 
     private static bool IsAutomatedChoiceContext(PlayerChoiceContext ctx) =>
-        ctx?.GetType().Name == "BlockingPlayerChoiceContext";
+        CardSelectionHelper.IsAutomatedChoiceContext(ctx);
 
     private bool TryCreateMaterialSelectionPlan(
         XyzMonsterCard choice,
         ExtraDeckSummonMode mode,
         IReadOnlyList<CardModel> materialChoices,
         int? maximumMaterialsOverride,
-        out MaterialSelectionPlan plan)
+        out MaterialSelectionPlan plan,
+        CardModel requiredCyberMaterial = null)
     {
         plan = null;
         if (choice is null
@@ -3075,10 +3323,8 @@ public class ThermalVortexCore : ThermalVortexRelic
             .Where(card => card is not null)
             .Distinct(new ReferenceComparer<CardModel>())
             .ToList();
-        if (choice is CyberEndDragon)
-            candidates = candidates.Where(CyberSeries.IsCyberMonster).ToList();
         if (RequiresMillenniumMaterials(choice))
-            candidates = candidates.Where(MillenniumSeries.IsMillenniumMonster).ToList();
+            candidates = candidates.Where(card => MillenniumSeries.IsMillenniumFusionMaterial(Owner, card)).ToList();
 
         var maximumOverride = maximumMaterialsOverride ?? int.MaxValue;
         if (maximumOverride <= 0)
@@ -3088,6 +3334,18 @@ public class ThermalVortexCore : ThermalVortexRelic
         var fixedSelection = false;
         switch (choice)
         {
+            case CyberEndDragon:
+                var cyberMaterial = requiredCyberMaterial ?? candidates
+                    .Where(CyberSeries.IsCyberMonster)
+                    .OrderByDescending(MonsterFieldService.IsOnField)
+                    .FirstOrDefault();
+                if (cyberMaterial is null
+                    || !CyberSeries.IsCyberMonster(cyberMaterial)
+                    || !candidates.Any(card => ReferenceEquals(card, cyberMaterial)))
+                    return false;
+
+                fixedMaterials.Add(cyberMaterial);
+                break;
             case Relinquished:
                 if (!TryGetRelinquishedFieldMaterial(candidates, out var relinquishedMaterial))
                     return false;
@@ -3095,7 +3353,7 @@ public class ThermalVortexCore : ThermalVortexRelic
                 fixedSelection = true;
                 break;
             case DivineArsenalFurnaceGod:
-                fixedMaterials.AddRange(ChooseAllFieldExtraDeckMonsters(candidates));
+                fixedMaterials.AddRange(ChooseAllFieldMonsters(candidates));
                 fixedSelection = true;
                 break;
             case WingedDragonOfRaSphereMode:
@@ -3237,7 +3495,7 @@ public class ThermalVortexCore : ThermalVortexRelic
                 }
                 break;
             case DivineArsenalFurnaceGod:
-                if (!HaveSameMaterialReferences(selected, ChooseAllFieldExtraDeckMonsters(available)))
+                if (!HaveSameMaterialReferences(selected, ChooseAllFieldMonsters(available)))
                     return false;
                 break;
             case WingedDragonOfRaSphereMode:
@@ -3253,10 +3511,10 @@ public class ThermalVortexCore : ThermalVortexRelic
                 break;
         }
 
-        if (choice is CyberEndDragon && selected.Any(card => !CyberSeries.IsCyberMonster(card)))
+        if (choice is CyberEndDragon && !selected.Any(CyberSeries.IsCyberMonster))
             return false;
 
-        if (RequiresMillenniumMaterials(choice) && selected.Any(card => !MillenniumSeries.IsMillenniumMonster(card)))
+        if (RequiresMillenniumMaterials(choice) && selected.Any(card => !MillenniumSeries.IsMillenniumFusionMaterial(Owner, card)))
             return false;
 
         if (choice is ChimeratechOverdragon
@@ -3316,10 +3574,10 @@ public class ThermalVortexCore : ThermalVortexRelic
         return leftSet.Count == left.Count && leftSet.SetEquals(right);
     }
 
-    private static IReadOnlyList<CardModel> ChooseAllFieldExtraDeckMonsters(
+    private static IReadOnlyList<CardModel> ChooseAllFieldMonsters(
         IReadOnlyList<CardModel> choices) =>
         choices
-            .Where(card => MonsterIdentity.Matches<XyzMonsterCard>(card) && MonsterFieldService.IsOnField(card))
+            .Where(MonsterFieldService.IsOnField)
             .ToList();
 
     private IReadOnlyList<CardModel> ChooseRaSphereMaterials(IReadOnlyList<CardModel> choices)
@@ -3343,7 +3601,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     private bool CanChooseRaSphereMode()
     {
         var capacity = MonsterFieldService.GetCapacity(Owner);
-        return capacity > 0 && MonsterFieldService.GetMonsters(Owner).Count == capacity;
+        return capacity > 0 && SharedMonsterField.GetMonsters(Owner).Count == capacity;
     }
 
     private bool TryGetRelinquishedFieldMaterial(
@@ -3352,7 +3610,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     {
         fieldMonster = null;
 
-        var fieldMonsters = MonsterFieldService.GetMonsters(Owner).ToList();
+        var fieldMonsters = SharedMonsterField.GetMonsters(Owner);
         if (fieldMonsters.Count != Relinquished.RequiredMaterials)
             return false;
 

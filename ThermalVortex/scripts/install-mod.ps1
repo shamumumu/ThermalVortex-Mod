@@ -222,22 +222,34 @@ function New-PreparedInstall {
 }
 
 function Install-PreparedFiles {
-    param([object]$Manifest)
+    param([object]$Manifest, [ref]$PreserveRecovery)
     $directory = $Manifest.PreparedDirectory
     $targetRoot = $Manifest.InstalledModRoot
+    $backupRoot = Join-Path $directory 'installed-backup'
+    $recoveryManifest = Join-Path $backupRoot 'recovery.json'
+    # Another submitter may still own this directory until the target lock is acquired.
+    $PreserveRecovery.Value = $true
     $lifecycleLease = $null
     try {
         $lifecycleLease = Enter-RealModLifecycle -InstalledModRoot $targetRoot -TimeoutSeconds $LifecycleLockTimeoutSeconds
+        if (Test-Path -LiteralPath $recoveryManifest -PathType Leaf) {
+            throw "This preparation already has a recovery manifest: $recoveryManifest. Use a new preparation for another install."
+        }
+        $PreserveRecovery.Value = $false
         Assert-ModGameStopped
         # Each copy also checks the frozen hash against source changes after
         # this validation. Locks do not freeze other tasks' source edits.
         $Manifest = Read-PreparedInstall -Path $directory
         $pckPath = Join-Path $targetRoot 'ThermalVortex.pck'
         $pckBefore = $null
-        if (-not $Manifest.IncludeResources -and (Test-Path -LiteralPath $pckPath -PathType Leaf)) { $pckBefore = (Get-FileHash -LiteralPath $pckPath -Algorithm SHA256).Hash.ToUpperInvariant() }
+        if (-not $Manifest.IncludeResources) {
+            if (-not (Test-Path -LiteralPath $pckPath -PathType Leaf)) {
+                throw 'ThermalVortex.pck is missing from the installation target. Prepare a new installation with -IncludeResources.'
+            }
+            $pckBefore = (Get-FileHash -LiteralPath $pckPath -Algorithm SHA256).Hash.ToUpperInvariant()
+        }
         Assert-ModGameStopped
         [void][IO.Directory]::CreateDirectory($targetRoot)
-        $backupRoot = Join-Path $directory 'installed-backup'
         [void][IO.Directory]::CreateDirectory($backupRoot)
         $backupState = @{}
         foreach ($entry in $Manifest.Files) {
@@ -253,7 +265,20 @@ function Install-PreparedFiles {
                 $backupState[$entry.Name].Sha256 = $hash
             }
         }
+        [ordered]@{
+            SchemaVersion = 1
+            InstalledModRoot = $targetRoot
+            Files = @(foreach ($entry in $Manifest.Files) {
+                [ordered]@{
+                    Name = $entry.Name
+                    Existed = $backupState[$entry.Name].Existed
+                    Sha256 = $backupState[$entry.Name].Sha256
+                }
+            })
+        } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $recoveryManifest -Encoding UTF8
+
         Write-Host "==> Install to $targetRoot"
+        $PreserveRecovery.Value = $true
         try {
             $installed = @(
                 foreach ($entry in $Manifest.Files) {
@@ -265,13 +290,14 @@ function Install-PreparedFiles {
                 if (Test-Path -LiteralPath $pckPath -PathType Leaf) { $pckAfter = (Get-FileHash -LiteralPath $pckPath -Algorithm SHA256).Hash.ToUpperInvariant() }
                 if ($pckAfter -cne $pckBefore) { throw 'Code-only installation unexpectedly changed ThermalVortex.pck.' }
             }
+            $PreserveRecovery.Value = $false
         }
         catch {
             $installFailure = $_.Exception
             if (Test-ModGameRunningError -Exception $installFailure) {
                 # A game observed during this transaction ends the write
                 # attempt, even if it exits before rollback could begin.
-                $stopped = [InvalidOperationException]::new("Installation stopped after a running game was observed; rollback was not attempted and restoration may be required. Install error: $($installFailure.Message)", $installFailure)
+                $stopped = [InvalidOperationException]::new("Installation stopped after a running game was observed; rollback was not attempted and restoration may be required. Recovery manifest: $recoveryManifest. Install error: $($installFailure.Message)", $installFailure)
                 $stopped.Data['ModGameRunning'] = $true
                 throw $stopped
             }
@@ -286,11 +312,12 @@ function Install-PreparedFiles {
             }
             catch {
                 $rollbackFailure = $_.Exception
-                $combined = [InvalidOperationException]::new("Installation failed and rollback is incomplete. Install error: $($installFailure.Message) Rollback error: $($rollbackFailure.Message)", $installFailure)
+                $combined = [InvalidOperationException]::new("Installation failed and rollback is incomplete. Recovery manifest: $recoveryManifest. Install error: $($installFailure.Message) Rollback error: $($rollbackFailure.Message)", $installFailure)
                 $combined.Data['RollbackError'] = $rollbackFailure.Message
                 if ((Test-ModGameRunningError -Exception $installFailure) -or (Test-ModGameRunningError -Exception $rollbackFailure)) { $combined.Data['ModGameRunning'] = $true }
                 throw $combined
             }
+            $PreserveRecovery.Value = $false
             throw [InvalidOperationException]::new("Installation failed; this install set was rolled back: $($installFailure.Message)", $installFailure)
         }
         $installed | Format-Table -AutoSize | Out-String | Write-Host
@@ -311,10 +338,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Prepare') {
     $PreparedInstall = $preparation.PreparedDirectory
 }
 $preparedManifest = Read-PreparedInstall -Path $PreparedInstall
+$preserveRecovery = $false
 try {
-    Install-PreparedFiles -Manifest $preparedManifest
+    Install-PreparedFiles -Manifest $preparedManifest -PreserveRecovery ([ref]$preserveRecovery)
 }
 finally {
-    try { Remove-PreparedDirectory -Path $preparedManifest.PreparedDirectory }
-    catch { Write-Warning "Prepared installation cleanup failed: $($_.Exception.Message)" }
+    if (-not $preserveRecovery) {
+        try { Remove-PreparedDirectory -Path $preparedManifest.PreparedDirectory }
+        catch { Write-Warning "Prepared installation cleanup failed: $($_.Exception.Message)" }
+    }
 }

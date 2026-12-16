@@ -21,6 +21,7 @@ namespace ThermalVortex.ThermalVortexCode.CardInspection;
 // Entries describe views, not card models: pooled views and transform previews rebind.
 internal static class CardInspectionRegistry
 {
+    internal const string DisplayOnlyCardMeta = "thermal_vortex_display_only_card";
     private static readonly HashSet<NCard> Cards = [];
     private static readonly HashSet<NDeckHistoryEntry> HistoryEntries = [];
     private static readonly Dictionary<Control, Registration> Custom = [];
@@ -123,7 +124,7 @@ internal static class CardInspectionRegistry
 
         foreach (var card in Cards)
         {
-            if (!Visible(card) || card.Model is null || card.Visibility != ModelVisibility.Visible
+            if (!Visible(card) || card.HasMeta(DisplayOnlyCardMeta) || card.Model is null || card.Visibility != ModelVisibility.Visible
                 || card.GetViewport() != viewport)
                 continue;
             var tip = Ancestor<NHoverTipSet>(card);
@@ -142,7 +143,7 @@ internal static class CardInspectionRegistry
         hits.Sort((a, b) => CompareDrawOrder(b.Face, a.Face));
         foreach (var hit in hits)
         {
-            if (BlockedByHoveredControl(hit, hovered, point))
+            if (BlockedByHoveredControl(hit.Interaction, hit.Face, hovered, point))
                 continue;
             if (hit.Custom is not null)
                 request = hit.Custom.Create(point);
@@ -322,17 +323,48 @@ internal static class CardInspectionRegistry
     private static bool IsInspectTip(NHoverTipSet tip, NInspectCardScreen inspect) =>
         Valid(tip) && TipOwnerField?.GetValue(tip) is Node owner && Within(inspect, owner);
 
-    private static bool BlockedByHoveredControl(Hit hit, Control hovered, Vector2 point)
+    internal static NHandCardHolder HoveredHandHolder(NPlayerHand hand, Control hovered, Vector2 point)
+    {
+        var direct = Ancestor<NHandCardHolder>(hovered);
+        var focused = hand.FocusedHolder;
+        var holders = hand.ActiveHolders;
+        if (direct is not null && ReferenceEquals(direct, focused) && holders.Contains(direct)
+            && Visible(direct) && Visible(direct.CardNode) && ContainsPoint(direct.Hitbox, point))
+            return direct;
+
+        NHandCardHolder best = null;
+        Control bestFace = null;
+        // The outer edge of a raised or rotated card can extend past its
+        // native hitbox. Focus by itself can outlive the mouse hover.
+        foreach (var holder in holders)
+        {
+            if (!Visible(holder) || !Visible(holder.CardNode))
+                continue;
+            var nativeHit = (ReferenceEquals(holder, direct) || ReferenceEquals(holder, focused))
+                && ContainsPoint(holder.Hitbox, point);
+            var face = GetCardFace(holder.CardNode);
+            if (!nativeHit && !ContainsPoint(face, point))
+                continue;
+            if (BlockedByHoveredControl(holder, face, hovered, point)
+                || (bestFace is not null && CompareDrawOrder(face, bestFace) <= 0))
+                continue;
+            best = holder;
+            bestFace = face;
+        }
+        return best;
+    }
+
+    private static bool BlockedByHoveredControl(Control interaction, Control face, Control hovered, Vector2 point)
     {
         if (!Visible(hovered) || !ContainsPoint(hovered, point)
-            || Within(hit.Interaction, hovered) || Within(hovered, hit.Interaction))
+            || Within(interaction, hovered) || Within(hovered, interaction))
             return false;
         // Another card's hitbox can sit behind a visually raised/rotated card.
         // Compare actual drawing before treating that hitbox as an occluder.
         var otherCard = Ancestor<NCard>(hovered) ?? Ancestor<NCardHolder>(hovered)?.CardNode;
         if (Valid(otherCard))
-            return CompareDrawOrder(GetCardFace(otherCard), hit.Face) > 0;
-        return CompareDrawOrder(hovered, hit.Face) >= 0;
+            return CompareDrawOrder(GetCardFace(otherCard), face) > 0;
+        return CompareDrawOrder(hovered, face) >= 0;
     }
 
     internal static int CompareDrawOrder(CanvasItem first, CanvasItem second)

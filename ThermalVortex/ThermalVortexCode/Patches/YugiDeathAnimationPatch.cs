@@ -2,7 +2,9 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Runs;
 using ThermalVortex.ThermalVortexCode.Character;
 using ThermalVortex.ThermalVortexCode.Vfx;
 
@@ -25,6 +27,9 @@ internal static class YugiDeathAnimationPatch
             if (!YugiNativeActionController.TryBeginDeath(creature, out var completion, out var remainingSeconds))
                 return;
 
+            if (RunManager.Instance?.NetService?.Type != NetGameType.Singleplayer)
+                return;
+
             var nativeCompletion = __instance.DeathAnimationTask;
             __instance.DeathAnimationTask = nativeCompletion is null
                 ? completion
@@ -44,7 +49,8 @@ internal static class YugiDeathAnimationWaitPatch
 {
     private static void Postfix(Creature __0, ref Task __result)
     {
-        if (__result is null || !MillenniumPuzzleCharacterArt.IsThermalVortex(__0?.Player))
+        if (__result is null || RunManager.Instance?.NetService?.Type != NetGameType.Singleplayer
+            || !MillenniumPuzzleCharacterArt.IsThermalVortex(__0?.Player))
             return;
 
         __result = AwaitPresentation(__result, __0);

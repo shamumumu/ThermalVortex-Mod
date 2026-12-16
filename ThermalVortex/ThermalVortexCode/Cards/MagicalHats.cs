@@ -15,7 +15,7 @@ public class MagicalHats : MainDeckCard
 
     public MagicalHats() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
-        WithKeyword(CardKeyword.Exhaust, UpgradeType.Remove);
+        WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
     }
 
     protected override bool IsPlayable =>
@@ -64,6 +64,8 @@ public class MagicalHats : MainDeckCard
 
         var chosen = rng.NextItem(selected);
         await CardPileCmd.Add(chosen, PileType.Hand, CardPilePosition.Top, this, false);
+        if (CurrentUpgradeLevel > 0 && CardSelectionHelper.IsCurrentPileCard(Owner, chosen, PileType.Hand))
+            chosen.SetToFreeThisTurn();
     }
 
     private Task<CardSelectionResult<CardModel>> ChooseFromDraw(

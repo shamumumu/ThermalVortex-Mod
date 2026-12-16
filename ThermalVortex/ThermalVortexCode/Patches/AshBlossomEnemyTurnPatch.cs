@@ -78,6 +78,11 @@ internal static class AshBlossomEffectSourcePatch
 
     private static void Postfix(ref Task __result, AshBlossomActionNegation.Scope __state)
     {
+        // Another prefix may have skipped this callback (e.g. an exempt
+        // Encore play). In that case there is no effect scope to unwind.
+        if (__state is null)
+            return;
+
         AshBlossomActionNegation.DetachCaller(__state);
         __result = AshBlossomActionNegation.CompleteSourceAsync(__result, __state);
     }

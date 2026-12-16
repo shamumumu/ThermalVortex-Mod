@@ -6,9 +6,11 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Ancients;
 using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Models.Events;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Vfx;
+using MegaCrit.Sts2.Core.Runs;
 using ThermalVortex.ThermalVortexCode.Character;
 using ThermalVortex.ThermalVortexCode.Vfx;
 
@@ -60,7 +62,8 @@ internal static class ArchitectFirstResponse
 
     internal static bool IsFirstResponse(TheArchitect architect)
     {
-        if (!MillenniumPuzzleCharacterArt.IsThermalVortex(architect?.Owner)
+        if (RunManager.Instance?.NetService?.Type != NetGameType.Singleplayer
+            || !MillenniumPuzzleCharacterArt.IsThermalVortex(architect?.Owner)
             || !LocalContext.IsMe(architect.Owner))
             return false;
 

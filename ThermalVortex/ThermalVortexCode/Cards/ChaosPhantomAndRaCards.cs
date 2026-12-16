@@ -2,11 +2,13 @@ using BaseLib.Utils;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.ValueProps;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -21,7 +23,7 @@ using ThermalVortex.ThermalVortexCode.Patches;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
-public class ChaosPhantom : MonsterCard,
+public partial class ChaosPhantom : MonsterCard,
     IMonsterFieldEnterResolvedListener,
     IMonsterFieldLeaveListener,
     IMonsterFieldLeaveResolvedListener,
@@ -127,13 +129,18 @@ public class ChaosPhantom : MonsterCard,
             if (host._copiedState?.EffectSource is not { } effectSource || !CanStartCopy())
                 return;
 
+            // Give a replay clone its own receipt before its copied effect
+            // can queue a link. SpecialSummon must consume this same receipt.
+            if (!play.IsFirstInSeries)
+                MonsterSummonEffects.CapturePlayFor(host, play);
             if (!await ChaosPhantomCopyService.Resolve(ctx, host, effectSource, play, CanStartCopy)
                 || !isCombatValid() || !MonsterFieldService.CanPlaceOnField(host))
                 return;
 
-            keepCopy = play.IsFirstInSeries
-                ? MonsterFieldService.IsPending(host) && host.Pile?.Type == PileType.Play
-                : await MonsterFieldService.SpecialSummon(ctx, host, this);
+            if (play.IsFirstInSeries)
+                keepCopy = MonsterFieldService.IsPending(host) && host.Pile?.Type == PileType.Play;
+            else
+                keepCopy = await MonsterFieldService.SpecialSummon(ctx, host, this);
         }
         finally
         {
@@ -146,11 +153,54 @@ public class ChaosPhantom : MonsterCard,
                 host.ClearCopiedState(host._copyGeneration);
                 await PhoenixRevivalPower.Synchronize(ctx, Owner);
                 if (!play.IsFirstInSeries)
+                {
+                    MonsterSummonEffects.ClearPreparation(host);
                     await EffectTargeting.RemoveUncommittedTransientCard(host);
+                }
                 else if (isCombatValid())
                     await host.ResolveFailedCopy(ctx);
             }
         }
+    }
+
+    internal override async Task ReplayMonsterSummonEffect(PlayerChoiceContext ctx, CardPlay play)
+    {
+        var owner = Owner;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(owner);
+        var sameEntry = MonsterFieldService.CaptureSharedFieldTarget(owner, this);
+        bool IsCurrent() => valid() && sameEntry();
+        if (MonsterSummonEffects.IsStageReplay(this))
+        {
+            if (_copiedState is { EffectSource: { } source } state && IsActiveCompleteCopy(state))
+                await ChaosPhantomCopyService.Resolve(ctx, this, source, play,
+                    () => IsCurrent() && IsActiveCompleteCopy(state), replay: true);
+            return;
+        }
+
+        // A gate places the physical Phantom directly. Its former disguise
+        // expired on departure. Pick from the new controller's discard pile.
+        var selected = await ChooseCopySource(ctx);
+        if (!IsCurrent() || !CardSelectionHelper.IsCurrentPileCard(owner, selected, PileType.Discard))
+            return;
+        CopyAttributes(selected);
+        if (_copiedState is { EffectSource: { } effect } copy)
+            await ChaosPhantomCopyService.Resolve(ctx, this, effect, play,
+                () => IsCurrent() && IsActiveCompleteCopy(copy)
+                    && CardSelectionHelper.IsCurrentPileCard(owner, selected, PileType.Discard));
+    }
+
+    // Reprise only the borrowed entry effects. The actual entry flag and the
+    // physical monster's own inherited effects belong to their usual dispatchers.
+    internal Task ReplayCopiedEntry(PlayerChoiceContext ctx) =>
+        _copyEnteredField && _copiedState is { } state && IsActiveCompleteCopy(state)
+            ? state.AfterSummoned(ctx, this, _copyHadPlayTarget, replay: true)
+            : Task.CompletedTask;
+
+    internal void ReassignCopiedController(Player recipient)
+    {
+        if (recipient is not null && ReferenceEquals(Owner, recipient)
+            && _copiedState?.EffectSource is { } source && !ReferenceEquals(source.Owner, recipient))
+            source.GiveToAnotherPlayer(recipient);
     }
 
     private async Task<CardModel> ChooseCopySource(PlayerChoiceContext ctx)
@@ -299,8 +349,8 @@ public class ChaosPhantom : MonsterCard,
             : state.BeforeLeftField(ctx, this, leaveEvent);
     }
 
-    internal Task TriggerCopiedUpkeep(PlayerChoiceContext ctx) =>
-        _copiedState?.OnUpkeep(ctx, this) ?? Task.CompletedTask;
+    internal Task TriggerCopiedUpkeep(PlayerChoiceContext ctx, Player recipient) =>
+        _copiedState?.OnUpkeep(ctx, this, recipient) ?? Task.CompletedTask;
 
     internal bool IsCompleteCopyOf<T>() =>
         IsCompleteCopyOf(typeof(T));
@@ -333,81 +383,6 @@ public class ChaosPhantom : MonsterCard,
     internal void SetCopiedPlayTarget(bool hasTarget) => _copyHadPlayTarget = hasTarget;
 
     internal ChaosPhantomCopyState CloneCompleteCopyState() => _copiedState?.Clone();
-
-    internal RevivalCopyState CaptureRevivalCopy() =>
-        IsCompleteCopyOf<WingedDragonOfRaPhoenix>() ? new RevivalCopyState(this) : null;
-
-    // A revival restores the departing form, not a new copy of its original
-    // source. The physical body's own devour ledger remains on this card.
-    internal sealed class RevivalCopyState : IDisposable
-    {
-        private readonly ChaosPhantom _host;
-        private readonly long _departingGeneration;
-        private readonly int? _maxHp;
-        private readonly CardType? _type;
-        private readonly TargetType? _targetType;
-        private readonly string _title;
-        private readonly HashSet<CardKeyword> _keywords;
-        private readonly HashSet<CardKeyword> _originalKeywords;
-        private ChaosPhantomCopyState _state;
-        private long? _restoredGeneration;
-
-        internal RevivalCopyState(ChaosPhantom host)
-        {
-            _host = host;
-            _departingGeneration = host._copyGeneration;
-            _maxHp = host._copiedMaxHp;
-            _type = host._copiedType;
-            _targetType = host._copiedTargetType;
-            _title = host._copiedTitle;
-            _keywords = host.Keywords.ToHashSet();
-            _originalKeywords = host._keywordsBeforeCopy?.ToHashSet();
-            _state = host._copiedState?.Clone();
-        }
-
-        internal bool CanRestore => _state is not null
-            && _host._copiedState is null
-            && _host._copyGeneration == _departingGeneration + 1;
-
-        internal bool IsRestoredCopyCurrent => _restoredGeneration is { } generation
-            && _host._copyGeneration == generation && _host._copiedState is not null;
-
-        internal bool TryRestore()
-        {
-            if (!CanRestore)
-                return false;
-
-            _host._copiedState = _state;
-            _state = null; // The host now owns and releases the cloned form.
-            _host._copiedMaxHp = _maxHp;
-            _host._copiedType = _type;
-            _host._copiedTargetType = _targetType;
-            _host._copiedTitle = _title;
-            _host._keywordsBeforeCopy = _originalKeywords?.ToHashSet();
-            _host._copyGeneration++;
-            _restoredGeneration = _host._copyGeneration;
-            _host._copyEnteredField = false;
-            _host._inspectionShowsCopy = false;
-            _host._inspectionHealth = null;
-            foreach (var keyword in _host.Keywords.ToList())
-                _host.RemoveKeyword(keyword);
-            foreach (var keyword in _keywords)
-                _host.AddKeyword(keyword);
-            return true;
-        }
-
-        internal void RollbackUnenteredCopy()
-        {
-            if (_restoredGeneration is { } generation)
-                _host.ClearCopiedState(generation);
-        }
-
-        public void Dispose()
-        {
-            _state?.Release();
-            _state = null;
-        }
-    }
 
     internal bool IsActiveCompleteCopy(ChaosPhantomCopyState state) =>
         ReferenceEquals(_copiedState, state)
@@ -581,8 +556,19 @@ internal static class ChaosPhantomCopyService
         ChaosPhantom host,
         CardModel selected,
         CardPlay play,
-        Func<bool> isOperationValid)
+        Func<bool> isOperationValid,
+        bool replay = false)
     {
+        // Lava Golem targets an ally only to pay its own summoning cost. Its
+        // unregistered copy must never enter a pile or charge a teammate.
+        if (selected is LavaGolem golem)
+        {
+            if (!isOperationValid())
+                return false;
+            await golem.ResolveSummonAttack(ctx, host);
+            return true;
+        }
+
         var target = await EffectTargeting.ResolveForAutoPlay(
             ctx, host.Owner, selected, play.Target, isOperationValid);
         if (!isOperationValid())
@@ -609,7 +595,9 @@ internal static class ChaosPhantomCopyService
         CurrentExecution.Value = execution;
         try
         {
-            var invocation = CardOnPlay?.Invoke(selected, [ctx, copiedPlay]) as Task;
+            var invocation = replay && selected is ThermalVortexCard replaySource
+                ? replaySource.ReplayMonsterSummonEffect(ctx, copiedPlay)
+                : CardOnPlay?.Invoke(selected, [ctx, copiedPlay]) as Task;
             if (invocation is not null)
                 await invocation;
         }
@@ -809,20 +797,27 @@ internal sealed class ChaosPhantomCopyState
             ctx, host, _effects.Concat(CyberDevourState.GetOwnInheritedEffects(host)),
             () => host.IsActiveCompleteCopy(this));
 
-    internal async Task AfterSummoned(PlayerChoiceContext ctx, ChaosPhantom host, bool hadPlayTarget)
+    internal async Task AfterSummoned(PlayerChoiceContext ctx, ChaosPhantom host, bool hadPlayTarget,
+        bool replay = false)
     {
-        if (!host.IsActiveCompleteCopy(this))
+        var controller = host.Owner;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(controller);
+        bool IsCurrent() => valid() && ReferenceEquals(host.Owner, controller) && host.IsActiveCompleteCopy(this);
+        if (!IsCurrent())
             return;
         using var effectSource = AshBlossomActionNegation.EnterSource(host);
         await SynchronizePersistentEffects(ctx, host);
         foreach (var effect in _effects.ToList())
         {
-            if (!host.IsActiveCompleteCopy(this))
+            if (!IsCurrent())
                 return;
+            if (replay && effect is (ChaosPhantomHerzTransitionEffect or ChaosPhantomRaTransitionEffect
+                or ChaosPhantomSleepingTabletTransitionEffect))
+                continue;
             await effect.OnCyberSummoned(ctx, host, host);
         }
 
-        if (host.IsActiveCompleteCopy(this)
+        if (IsCurrent()
             && _delegateNativeLifecycle
             && (hadPlayTarget || !_effectSource.TargetType.IsSingleTarget())
             && _effectSource is IMonsterFieldEnterResolvedListener listener)
@@ -833,17 +828,18 @@ internal sealed class ChaosPhantomCopyState
         }
     }
 
-    internal async Task OnUpkeep(PlayerChoiceContext ctx, ChaosPhantom host)
+    internal async Task OnUpkeep(PlayerChoiceContext ctx, ChaosPhantom host, Player recipient)
     {
         if (!host.IsActiveCompleteCopy(this))
             return;
         using var effectSource = AshBlossomActionNegation.EnterSource(host);
-        await SynchronizePersistentEffects(ctx, host);
+        if (ReferenceEquals(host.Owner, recipient))
+            await SynchronizePersistentEffects(ctx, host);
         foreach (var effect in _effects.ToList())
         {
             if (!host.IsActiveCompleteCopy(this))
                 return;
-            await effect.OnCyberUpkeep(ctx, host, host);
+            await CyberDevourState.ResolveUpkeepEffect(ctx, host, host, effect, recipient);
         }
     }
 
@@ -896,9 +892,9 @@ internal sealed class ChaosPhantomCopyState
     }
 }
 
-internal sealed class ChaosPhantomSleepingTabletTransitionEffect(bool choosePiece) : ICyberCopyableEffect
+internal sealed class ChaosPhantomSleepingTabletTransitionEffect : ICyberCopyableEffect
 {
-    public ICyberCopyableEffect Clone() => new ChaosPhantomSleepingTabletTransitionEffect(choosePiece);
+    public ICyberCopyableEffect Clone() => new ChaosPhantomSleepingTabletTransitionEffect();
 
     // This transition belongs to complete copying, never to devour inheritance.
     public string GetDevourDisplayText() => string.Empty;
@@ -912,7 +908,7 @@ internal sealed class ChaosPhantomSleepingTabletTransitionEffect(bool choosePiec
         if (owner.GetPower<MillenniumSleepingTabletPower>() is null)
             await ThermalVortexCommandCompat.ApplyPower<MillenniumSleepingTabletPower>(ctx, owner, 1, owner, host, false);
 
-        owner.GetPower<MillenniumSleepingTabletPower>()?.Bind(host, choosePiece);
+        owner.GetPower<MillenniumSleepingTabletPower>()?.Bind(host);
     }
 
     public Task OnCyberUpkeep(PlayerChoiceContext ctx, CardModel host, AbstractModel source) =>
@@ -1021,6 +1017,8 @@ public class WingedDragonOfRaSphereMode : XyzMonsterCard,
         PlayerChoiceContext ctx,
         MonsterFieldEnterEvent enterEvent)
     {
+        if (MonsterSummonEffects.IsStageReplay(enterEvent.Card))
+            return;
         await ThermalVortexCommandCompat.ApplyPower<RaTransitionPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
         Owner.Creature.GetPower<RaTransitionPower>()?.Bind(this, RaTransitionTarget.Phoenix);
     }
@@ -1054,7 +1052,8 @@ public class WingedDragonOfRaPhoenix : GeneratedColorlessMonsterCard,
         WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
         WithExplanations(
             KeywordExplanation("THERMALVORTEX-MONSTER"),
-            CardPreviewExplanation<WingedDragonOfRa>(matchSourceUpgrade: false));
+            CardPreviewExplanation<WingedDragonOfRa>(matchSourceUpgrade: false),
+            PowerExplanation<IntangiblePower>());
     }
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
@@ -1068,8 +1067,11 @@ public class WingedDragonOfRaPhoenix : GeneratedColorlessMonsterCard,
         PlayerChoiceContext ctx,
         MonsterFieldEnterEvent enterEvent)
     {
-        await ThermalVortexCommandCompat.ApplyPower<RaTransitionPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
-        Owner.Creature.GetPower<RaTransitionPower>()?.Bind(this, RaTransitionTarget.Ra);
+        if (!MonsterSummonEffects.IsStageReplay(enterEvent.Card))
+        {
+            await ThermalVortexCommandCompat.ApplyPower<RaTransitionPower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
+            Owner.Creature.GetPower<RaTransitionPower>()?.Bind(this, RaTransitionTarget.Ra);
+        }
         await PhoenixRevivalPower.Synchronize(ctx, Owner);
     }
 
@@ -1112,39 +1114,17 @@ public class WingedDragonOfRa : GeneratedColorlessMonsterCard
         CardModel source,
         Creature target)
     {
-        if (target?.IsEnemy != true)
+        if (target is not { IsEnemy: true, IsAlive: true }
+            || !ReferenceEquals(target.CombatState, owner?.Creature?.CombatState))
             return;
 
-        var enemies = owner?.Creature?.CombatState?.HittableEnemies.ToList();
-        if (enemies is not { Count: > 0 })
-            return;
-
-        var damage = TryGetCore(owner)?.GetEnemyAttackDamageThisCombat(target) ?? 0;
+        var damage = RaAttackDamageHistoryPatch.GetRecordedDamage(target);
         if (damage <= 0)
             return;
 
-        var attacks = enemies
-            .Select(enemy => ThermalVortexCombatVfx.CardAttack(source, enemy, damage, 1).Unpowered())
-            .ToArray();
-        using var mainOutput = CyberWeldingPower.BeginMainAttackOutput(source, attacks);
-        foreach (var attack in attacks)
-            await attack.Execute(ctx);
+        await ThermalVortexCombatVfx.CardAttack(source, target, damage, 1).Unpowered().Execute(ctx);
     }
 
-    private static ThermalVortexCore TryGetCore(MegaCrit.Sts2.Core.Entities.Players.Player player)
-    {
-        try
-        {
-            return player?.GetRelic<ThermalVortexCore>();
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    internal int GetRecordedDamage(Creature target)
-    {
-        return TryGetCore(TryGetOwner())?.GetEnemyAttackDamageThisCombat(target) ?? 0;
-    }
+    internal int GetRecordedDamage(Creature target) =>
+        RaAttackDamageHistoryPatch.GetRecordedDamage(target);
 }

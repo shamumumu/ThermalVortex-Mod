@@ -13,7 +13,7 @@ public class FutureFusion : MainDeckCard
     public override string PortraitPath => "future_fusion.png".CardImagePath();
     public override string BetaPortraitPath => "future_fusion.png".CardImagePath();
 
-    public FutureFusion() : base(2, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
+    public FutureFusion() : base(1, CardType.Skill, CardRarity.Uncommon, TargetType.Self)
     {
         WithUpgradeVar("MaterialLimit", 2, 3);
         WithExplanations(
@@ -40,7 +40,7 @@ public class FutureFusion : MainDeckCard
     {
         try
         {
-            return Owner?.GetRelic<ThermalVortexCore>();
+            return ThermalVortexCore.GetFusionCore(Owner);
         }
         catch
         {

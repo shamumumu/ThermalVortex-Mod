@@ -42,7 +42,7 @@ public class PrimalGodFara : MonsterCard, ICyberCopyableEffectProvider, IMonster
             return;
         }
 
-        await MonsterFieldService.SpecialSummon(ctx, this, leaveEvent.Source ?? this);
+        await MonsterSummonEffects.ReSummonMaterial(ctx, this, leaveEvent.Source ?? this);
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();

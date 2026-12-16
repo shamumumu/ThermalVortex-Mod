@@ -534,7 +534,7 @@ internal static class ThermalVortexRunSummaryText
             return ThermalVortexRunConclusion.Abandon;
         }
 
-        if (run.Players?.Any(player => player.CurrentHp <= 0) == true)
+        if (run.Players is { Count: > 0 } players && players.All(player => player.CurrentHp <= 0))
         {
             source = "current_hp";
             return ThermalVortexRunConclusion.Defeat;

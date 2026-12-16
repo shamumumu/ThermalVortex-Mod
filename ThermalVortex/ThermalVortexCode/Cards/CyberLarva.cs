@@ -17,7 +17,7 @@ public class CyberLarva : MonsterCard, ICyberMonster
 
     public CyberLarva() : base(1, CardType.Status, CardRarity.Status, TargetType.Self)
     {
-        WithKeyword(CardKeyword.Exhaust, UpgradeType.Remove);
+        WithKeyword(CardKeyword.Exhaust, UpgradeType.None);
         WithExplanations(KeywordExplanation("THERMALVORTEX-MONSTER"));
     }
 

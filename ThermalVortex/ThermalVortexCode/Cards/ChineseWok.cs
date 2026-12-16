@@ -23,7 +23,7 @@ public class ChineseWok : MainDeckCard
     }
 
     protected override bool IsPlayable =>
-        base.IsPlayable && (Owner is null || MonsterFieldService.GetMonsters(Owner).Any());
+        base.IsPlayable && (Owner is null || SharedMonsterField.GetMonsters(Owner).Count > 0);
 
     protected override async Task OnPlay(PlayerChoiceContext ctx, CardPlay play)
     {
@@ -35,19 +35,11 @@ public class ChineseWok : MainDeckCard
         var material = await CardSelectionHelper.ChooseOne(
             ctx,
             owner,
-            MonsterFieldService.GetMonsters(owner).ToList(),
+            SharedMonsterField.GetMonsters(owner),
             "THERMALVORTEX-MATERIAL_MONSTER.selectionPrompt",
             false,
             sourceCard: this);
-        if (!isCombatValid())
-            return;
-
-        var fieldPile = MonsterFieldService.GetPile(owner);
-        if (material is null
-            || fieldPile is null
-            || !ReferenceEquals(material.Owner, owner)
-            || !ReferenceEquals(material.Pile, fieldPile)
-            || !fieldPile.Cards.Any(card => ReferenceEquals(card, material)))
+        if (!isCombatValid() || material is null)
             return;
 
         var health = MonsterFieldHealthService.PeekHealth(material);

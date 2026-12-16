@@ -90,7 +90,7 @@ public class FusionPreparationPower : ThermalVortexPower
     }
 }
 
-public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower, IMonsterFieldLeaveListener
+public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower, IMonsterFieldLeaveResolvedListener
 {
     private List<ContractSource> _sources = [];
 
@@ -103,16 +103,7 @@ public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower,
         _sources = [.. _sources];
     }
 
-    internal bool BindSource(CardModel source, int drawReduction)
-    {
-        if (source is null || _sources.Any(entry => ReferenceEquals(entry.Source, source)))
-            return false;
-
-        _sources.Add(new ContractSource(source, 1, Math.Max(0, drawReduction)));
-        return true;
-    }
-
-    internal int SetSourceContribution(CardModel source, int count, int totalDrawReduction)
+    internal int SetSourceContribution(CardModel source, int count, int energyGain, int totalDrawReduction)
     {
         if (source is null)
             return 0;
@@ -121,7 +112,7 @@ public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower,
         var previous = _sources.FirstOrDefault(entry => ReferenceEquals(entry.Source, source));
         _sources.RemoveAll(entry => ReferenceEquals(entry.Source, source));
         if (count > 0)
-            _sources.Add(new ContractSource(source, count, Math.Max(0, totalDrawReduction)));
+            _sources.Add(new ContractSource(source, count, energyGain, totalDrawReduction));
 
         return count - (previous?.Count ?? 0);
     }
@@ -133,13 +124,13 @@ public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower,
     }
 
     internal int EnergyGain =>
-        2 * _sources
-            .Where(entry => MonsterFieldService.IsOnField(entry.Source))
-            .Sum(entry => entry.Count);
+        _sources
+            .Where(IsActiveSource)
+            .Sum(entry => entry.EnergyGain);
 
     internal int DrawReduction =>
         _sources
-            .Where(entry => MonsterFieldService.IsOnField(entry.Source))
+            .Where(IsActiveSource)
             .Sum(entry => entry.DrawReduction);
 
     public override async Task AfterPlayerTurnStart(PlayerChoiceContext ctx, Player player)
@@ -158,12 +149,15 @@ public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower,
             await ThermalVortexCommandCompat.ModifyPowerAmount(ctx, this, -removed, Applier, null, false);
 
         Flash();
-        await PlayerCmd.GainEnergy(2 * _sources.Sum(entry => entry.Count), player);
+        await PlayerCmd.GainEnergy(EnergyGain, player);
     }
 
-    public async Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
+    public async Task AfterMonsterLeftFieldResolved(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
     {
-        var removed = -SetSourceContribution(leaveEvent.Card, 0, 0);
+        if (IsActiveSource(leaveEvent.Card))
+            return;
+
+        var removed = -SetSourceContribution(leaveEvent.Card, 0, 0, 0);
         if (removed <= 0)
             return;
 
@@ -176,13 +170,18 @@ public class MillenniumContractBookPower : ThermalVortexPower, IMillenniumPower,
     private int RemoveInactiveSources()
     {
         var removed = _sources
-            .Where(entry => !MonsterFieldService.IsOnField(entry.Source))
+            .Where(entry => !IsActiveSource(entry))
             .Sum(entry => entry.Count);
-        _sources.RemoveAll(entry => !MonsterFieldService.IsOnField(entry.Source));
+        _sources.RemoveAll(entry => !IsActiveSource(entry));
         return removed;
     }
 
-    private sealed record ContractSource(CardModel Source, int Count, int DrawReduction);
+    private bool IsActiveSource(ContractSource entry) => IsActiveSource(entry.Source);
+
+    private bool IsActiveSource(CardModel source) => MonsterFieldService.IsOnField(source)
+        && SharedMonsterField.Contains(Owner?.Player, source.Owner);
+
+    private sealed record ContractSource(CardModel Source, int Count, int EnergyGain, int DrawReduction);
 }
 
 public class SinkingLandPower : ThermalVortexPower, IMonsterFieldCapacityModifier
@@ -190,6 +189,8 @@ public class SinkingLandPower : ThermalVortexPower, IMonsterFieldCapacityModifie
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Counter;
     public int MonsterFieldCapacityBonus => -Math.Max(0, Amount);
+    public override bool ShouldPowerBeRemovedAfterOwnerDeath() =>
+        SharedMonsterField.GetMembers(Owner?.Player).Count <= 1;
 }
 
 public class DimensionalExpansionPower : ThermalVortexPower, IMonsterFieldCapacityModifier
@@ -197,11 +198,13 @@ public class DimensionalExpansionPower : ThermalVortexPower, IMonsterFieldCapaci
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Counter;
     public int MonsterFieldCapacityBonus => Math.Max(0, Amount);
+    public override bool ShouldPowerBeRemovedAfterOwnerDeath() =>
+        SharedMonsterField.GetMembers(Owner?.Player).Count <= 1;
 }
 
 public class OverloadedSummonSlotPower : ThermalVortexPower, IMonsterFieldCapacityModifier
 {
-    internal const int SlotsToDestroyAtTurnEnd = 2;
+    internal const int SlotsToDestroyAtTurnEnd = 3;
     private List<int> _slotGrants = [];
     private int _resolvedGrants;
     private int _destroyedLegalSlots;
@@ -274,10 +277,12 @@ public class OverloadedSummonSlotPower : ThermalVortexPower, IMonsterFieldCapaci
     {
         if (Owner?.Player is not { } player
             || combatSide != Owner.Side
+            || !creatures.Contains(Owner)
             || _isResolving
             || !IsStillApplied)
             return;
 
+        await using var stage = MonsterSummonEffects.BeginBoardChange(player.Creature.CombatState, ctx);
         _isResolving = true;
         try
         {
@@ -286,7 +291,7 @@ public class OverloadedSummonSlotPower : ThermalVortexPower, IMonsterFieldCapaci
                 while (_resolvedGrants < _slotGrants.Count)
                 {
                     var capacity = MonsterFieldService.GetDisplayCapacity(player);
-                    var monsters = MonsterFieldService.GetMonsters(player).ToList();
+                    var monsters = SharedMonsterField.GetMonsters(player);
                     var visibleSlots = Math.Max(capacity, monsters.Count);
                     var firstDestroyedSlot = Math.Max(0, visibleSlots - SlotsToDestroyAtTurnEnd);
                     // Empty slots occupy the right edge too. Capture the cards
@@ -365,43 +370,49 @@ public class DarkDuelPower : ThermalVortexPower
         _expiringMonsters = new(new ReferenceComparer<CardModel>());
     }
 
-    internal bool UpdateZeroHealthProtection(CardModel monster, int previousHp, int currentHp)
+    internal bool ProtectsCurrentBoard(CardModel monster) =>
+        Owner is { IsAlive: true, Player: { } player }
+        && ReferenceEquals(Owner.GetPower<DarkDuelPower>(), this)
+        && SharedMonsterField.Contains(player, monster.Owner);
+
+    internal bool TryProtectMonster(CardModel monster)
     {
-        if (monster is null)
-            return false;
-
-        if (currentHp > 0 || !MonsterFieldService.IsOnField(monster))
-        {
-            ForgetMonster(monster);
-            return false;
-        }
-
         // Resolving an expired death must not grant the same monster a new
         // grace period through shared-health or native revival callbacks.
-        if (_expiringMonsters.Contains(monster))
+        if (_expiringMonsters.Contains(monster) || !ProtectsCurrentBoard(monster)
+            || Owner.Player.PlayerCombatState is not { } combatState)
             return false;
 
-        if (previousHp > 0 && Owner?.Player?.PlayerCombatState is { } combatState)
-            _expirationTurns.TryAdd(monster, combatState.TurnNumber + 1);
-
-        return _expirationTurns.ContainsKey(monster);
+        _expirationTurns.TryAdd(monster, combatState.TurnNumber + 1);
+        return true;
     }
 
     internal void ForgetMonster(CardModel monster) => _expirationTurns.Remove(monster);
 
-    public override async Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
+    internal Task ExpireAllProtection(PlayerChoiceContext ctx) => Expire(ctx, _expirationTurns.Keys.ToArray());
+
+    public override Task AfterRemoved(Creature oldOwner) => ExpireAllProtection(new AutomaticPlayerChoiceContext());
+
+    public override Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
     {
-        if (Owner?.Player?.PlayerCombatState is not { } combatState || combatSide != Owner.Side)
-            return;
+        if (Owner?.Player?.PlayerCombatState is not { } combatState || combatSide != Owner.Side
+            || !creatures.Contains(Owner))
+            return Task.CompletedTask;
 
         var expired = _expirationTurns
             .Where(entry => entry.Value <= combatState.TurnNumber)
             .Select(entry => entry.Key)
-            .ToList();
+            .ToArray();
+        if (expired.Length > 0)
+            Flash();
+        return Expire(ctx, expired);
+    }
+
+    private async Task Expire(PlayerChoiceContext ctx, IReadOnlyList<CardModel> expired)
+    {
         if (expired.Count == 0)
             return;
 
-        Flash();
         _expiringMonsters.UnionWith(expired);
         foreach (var monster in expired)
             _expirationTurns.Remove(monster);
@@ -422,7 +433,7 @@ internal enum RaTransitionTarget
     Ra
 }
 
-public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
+public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveResolvedListener
 {
     private List<RaTransitionEntry> _entries = [];
 
@@ -453,10 +464,32 @@ public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
 
     internal void Bind(CardModel source, RaTransitionTarget target)
     {
-        if (source is null || _entries.Any(entry => ReferenceEquals(entry.Source, source)))
+        if (source?.Owner?.PlayerCombatState is not { } state || !ReferenceEquals(source.Owner.Creature, Owner)
+            || !MonsterFieldService.IsOnField(source) || MonsterSummonEffects.IsStageReplay(source))
             return;
 
-        _entries.Add(new RaTransitionEntry(source, target));
+        _entries.RemoveAll(entry => ReferenceEquals(entry.Source, source));
+        _entries.Add(new RaTransitionEntry(source, target, state.TurnNumber + 1));
+    }
+
+    internal async Task TransferPendingSource(PlayerChoiceContext ctx, CardModel source, Player recipient)
+    {
+        if (_entries.FirstOrDefault(entry => ReferenceEquals(entry.Source, source)) is not { } pending)
+            return;
+
+        var target = recipient.Creature.GetPower<RaTransitionPower>()
+            ?? await ThermalVortexCommandCompat.ApplyPower<RaTransitionPower>(
+                ctx, recipient.Creature, 1, recipient.Creature, source, false);
+        if (target is null || recipient.PlayerCombatState is not { } recipientState
+            || !ReferenceEquals(source.Owner, recipient) || !MonsterFieldService.IsOnField(source))
+            return;
+
+        if (_entries.RemoveAll(item => ReferenceEquals(item, pending)) == 0)
+            return;
+        target._entries.RemoveAll(entry => ReferenceEquals(entry.Source, source));
+        target._entries.Add(pending with { DueTurn = recipientState.TurnNumber + 1 });
+        if (_entries.Count == 0 && ReferenceEquals(Owner.GetPower<RaTransitionPower>(), this))
+            await PowerCmd.Remove(this);
     }
 
     public override async Task AfterPlayerTurnStart(PlayerChoiceContext ctx, Player player)
@@ -464,35 +497,45 @@ public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
         if (player?.Creature != Owner)
             return;
 
-        foreach (var entry in _entries.ToList())
+        _entries.RemoveAll(entry => !MonsterFieldService.IsOnField(entry.Source)
+            || !ReferenceEquals(entry.Source.Owner, player)
+            || !(entry.Target == RaTransitionTarget.Phoenix
+                ? MonsterIdentity.Matches<WingedDragonOfRaSphereMode>(entry.Source)
+                : MonsterIdentity.Matches<WingedDragonOfRaPhoenix>(entry.Source)));
+        var turn = player.PlayerCombatState.TurnNumber;
+        var isOperationValid = MonsterFieldService.CaptureMaterialUseValidity(player);
+        foreach (var entry in _entries.Where(entry => entry.DueTurn <= turn).ToArray())
         {
-            _entries.Remove(entry);
-            if (!MonsterFieldService.IsOnField(entry.Source))
+            var sameEntry = MonsterFieldService.CaptureSharedFieldTarget(player, entry.Source);
+            bool CanTransform() => isOperationValid() && sameEntry() && ReferenceEquals(entry.Source.Owner, player)
+                && _entries.Any(pending => ReferenceEquals(pending, entry));
+            if (!CanTransform())
                 continue;
 
             Flash();
-            var transformed = await Transform(ctx, player, entry);
-            if (!transformed && MonsterFieldService.IsOnField(entry.Source))
-                _entries.Add(entry);
+            var transformed = await Transform(ctx, player, entry, CanTransform, isOperationValid);
+            if (transformed || !sameEntry())
+                _entries.RemoveAll(pending => ReferenceEquals(pending, entry));
         }
 
-        if (_entries.Count == 0)
+        if (_entries.Count == 0 && ReferenceEquals(Owner.GetPower<RaTransitionPower>(), this))
             await PowerCmd.Remove(this);
     }
 
-    public async Task AfterMonsterLeftField(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
+    public async Task AfterMonsterLeftFieldResolved(PlayerChoiceContext ctx, MonsterFieldLeaveEvent leaveEvent)
     {
-        _entries.RemoveAll(entry => ReferenceEquals(entry.Source, leaveEvent.Card));
-        if (_entries.Count == 0)
+        if (!MonsterFieldService.IsOnField(leaveEvent.Card)
+            && _entries.RemoveAll(entry => ReferenceEquals(entry.Source, leaveEvent.Card)) > 0
+            && _entries.Count == 0 && ReferenceEquals(Owner.GetPower<RaTransitionPower>(), this))
             await PowerCmd.Remove(this);
     }
 
-    private static async Task<bool> Transform(PlayerChoiceContext ctx, Player player, RaTransitionEntry entry)
+    private static async Task<bool> Transform(PlayerChoiceContext ctx, Player player, RaTransitionEntry entry,
+        Func<bool> canTransform, Func<bool> isOperationValid)
     {
-        var isOperationValid = MonsterFieldService.CaptureMaterialUseValidity(player);
-        var previousIndex = MonsterFieldService.GetMonsters(player)
-            .ToList()
-            .FindIndex(card => ReferenceEquals(card, entry.Source));
+        await using var stage = MonsterSummonEffects.BeginBoardChange(player.Creature.CombatState, ctx);
+        var previousIndex = -1;
+        var exhausted = false;
 
         CardModel next = entry.Target switch
         {
@@ -503,7 +546,6 @@ public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
         if (next is null)
             return false;
 
-        using var replacementSlot = MonsterFieldService.PushTemporaryCapacityBonus(player, 1);
         var played = false;
         CyberDevourState.CombatGrowthTransfer growthTransfer = null;
         try
@@ -512,19 +554,16 @@ public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
                 ctx,
                 player,
                 next,
+                replacementSource: entry.Source,
                 prepare: async () =>
                 {
+                    previousIndex = SharedMonsterField.GetMonsters(player)
+                        .ToList().FindIndex(card => ReferenceEquals(card, entry.Source));
                     growthTransfer = CyberDevourState.BeginCombatGrowthTransfer(entry.Source, next);
-                    replacementSlot.Dispose();
-                    using (MonsterFieldService.ReserveCapacitySlots(player))
-                    {
-                        await MonsterFieldService.SendToExhaust(
-                            null,
-                            [entry.Source],
-                            entry.Source,
-                            MonsterFieldLeaveReason.Exhaust);
-                    }
-                    if (!isOperationValid() || !growthTransfer.SourceDeparted)
+                    exhausted = await MonsterFieldService.TryPayMaterial(
+                        ctx, entry.Source, PileType.Exhaust, entry.Source, MonsterFieldLeaveReason.Exhaust,
+                        canTransform, isOperationValid);
+                    if (!exhausted || !isOperationValid() || !growthTransfer.SourceDeparted)
                         return;
                     next.SetToFreeThisTurn();
                     await ThermalVortexCommandCompat.AddGeneratedCardToCombat(
@@ -533,9 +572,9 @@ public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
                         player,
                         CardPilePosition.Top);
                 },
-                canPrepare: () => MonsterFieldService.IsOnField(entry.Source),
+                canPrepare: canTransform,
                 excludeFromCardPlayCount: true,
-                canExecute: () => growthTransfer?.SourceDeparted == true,
+                canExecute: () => exhausted && growthTransfer?.SourceDeparted == true,
                 isOperationValid: isOperationValid);
         }
         finally
@@ -555,79 +594,14 @@ public class RaTransitionPower : ThermalVortexPower, IMonsterFieldLeaveListener
 
         if (previousIndex >= 0)
         {
-            var monsters = MonsterFieldService.GetMonsters(player).ToList();
+            var monsters = SharedMonsterField.GetMonsters(player).ToList();
             var currentIndex = monsters.FindIndex(card => ReferenceEquals(card, next));
             if (currentIndex >= 0 && currentIndex != previousIndex)
-                MonsterFieldService.MoveMonsterByCardEffect(player, currentIndex, previousIndex);
+                await MonsterFieldService.MoveMonsterByCardEffect(ctx, player, currentIndex, previousIndex);
         }
 
         return true;
     }
 
-    private sealed record RaTransitionEntry(CardModel Source, RaTransitionTarget Target);
-}
-
-internal static class RaRevivalService
-{
-    private static readonly AsyncLocal<MonsterFieldDamageGuard.AttackRevivalEntry> CurrentAttack = new();
-
-    internal static void ResetForRunTransition() => CurrentAttack.Value = null;
-
-    internal static bool CanRevive(Player player) =>
-        CurrentAttack.Value?.CanConsume(player) == true;
-
-    internal static IDisposable EnterAttackResolution(MonsterFieldDamageGuard.AttackRevivalEntry attackRevival)
-    {
-        var previous = CurrentAttack.Value;
-        CurrentAttack.Value = attackRevival;
-        return new RestoreAttack(previous);
-    }
-
-    internal static async Task Revive(Player player)
-    {
-        if (player?.Creature is null
-            || CurrentAttack.Value?.TryConsume(player, out var snapshot, out var fullAttackDamage) != true)
-        {
-            return;
-        }
-
-        using var revivalSnapshot = snapshot;
-        var phoenix = snapshot.Card;
-        // These commands belong to the player's Phoenix, even though native
-        // death resolution is still inside an enemy's PerformMove scope.
-        using var effectSource = AshBlossomActionNegation.EnterSource(phoenix);
-        var creature = player.Creature;
-        var maximumBefore = creature.MaxHp;
-        MainFile.Logger.Info(
-            $"RaRevival begin damage={fullAttackDamage} maxHpBefore={maximumBefore} phoenixPile={phoenix.Pile?.Type.ToString() ?? "null"}");
-        await CreatureCmd.SetMaxHp(creature, (decimal)maximumBefore + fullAttackDamage);
-        await CreatureCmd.SetCurrentHp(creature, fullAttackDamage);
-        try
-        {
-            if (!await snapshot.RestoreMonster(new BlockingPlayerChoiceContext()))
-                MainFile.Logger.Info("RaRevival player restored but monster could not re-enter the field");
-        }
-        catch (Exception exception)
-        {
-            // Player revival is already committed. Do not retry the death or
-            // consume this hit again if a monster-entry callback fails.
-            MainFile.Logger.Info("RaRevival monster restoration failed: " + exception);
-        }
-        MainFile.Logger.Info(
-            $"RaRevival complete hp={creature.CurrentHp}/{creature.MaxHp} damage={fullAttackDamage} phoenixPile={phoenix.Pile?.Type.ToString() ?? "null"}");
-    }
-
-    private sealed class RestoreAttack(MonsterFieldDamageGuard.AttackRevivalEntry previous) : IDisposable
-    {
-        private bool _disposed;
-
-        public void Dispose()
-        {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-            CurrentAttack.Value = previous;
-        }
-    }
+    private sealed record RaTransitionEntry(CardModel Source, RaTransitionTarget Target, int DueTurn);
 }

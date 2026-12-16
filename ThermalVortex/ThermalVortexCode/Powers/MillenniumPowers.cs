@@ -11,8 +11,25 @@ using MegaCrit.Sts2.Core.ValueProps;
 using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.MonsterField;
 using ThermalVortex.ThermalVortexCode.Commands;
+using ThermalVortex.ThermalVortexCode.Extensions;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
+
+public class ExodiaTorsoPower : ThermalVortexPower
+{
+    public override PowerType Type => PowerType.Buff;
+    public override PowerStackType StackType => PowerStackType.Single;
+    public override string CustomPackedIconPath => "exodia_torso.png".CardImagePath();
+    public override string CustomBigIconPath => "exodia_torso.png".BigCardImagePath();
+}
+
+public class ExodiaRightLegPower : ThermalVortexPower
+{
+    public override PowerType Type => PowerType.Buff;
+    public override PowerStackType StackType => PowerStackType.Single;
+    public override string CustomPackedIconPath => "exodia_right_leg.png".CardImagePath();
+    public override string CustomBigIconPath => "exodia_right_leg.png".BigCardImagePath();
+}
 
 public class MillenniumTemplePower : ThermalVortexPower, IMillenniumPower
 {
@@ -22,7 +39,7 @@ public class MillenniumTemplePower : ThermalVortexPower, IMillenniumPower
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
     {
-        if (combatSide != Owner.Side || Owner?.Player is null)
+        if (combatSide != Owner.Side || Owner?.Player is null || !creatures.Contains(Owner))
             return;
 
         var count = MillenniumSeries.CountTotal(Owner.Player);
@@ -117,8 +134,7 @@ public class MillenniumSleepingTabletPower : ThermalVortexPower, IMillenniumPowe
     public override PowerType Type => PowerType.Buff;
     public override PowerStackType StackType => PowerStackType.Single;
 
-    internal int RandomPieceCount => _pending.Count(entry => !entry.ChoosePiece && IsCurrentSource(entry));
-    internal int ChosenPieceCount => _pending.Count(entry => entry.ChoosePiece && IsCurrentSource(entry));
+    internal int RandomPieceCount => _pending.Count(IsCurrentSource);
 
     protected override void DeepCloneFields()
     {
@@ -127,9 +143,10 @@ public class MillenniumSleepingTabletPower : ThermalVortexPower, IMillenniumPowe
         _resolving = false;
     }
 
-    internal void Bind(CardModel source, bool choosePiece)
+    internal void Bind(CardModel source)
     {
-        if (source?.Owner?.PlayerCombatState is not { } combatState
+        if (source?.Owner?.PlayerCombatState is not { } state
+            || MonsterSummonEffects.IsStageReplay(source)
             || !ReferenceEquals(source.Owner.Creature, Owner)
             || !MonsterFieldService.IsOnField(source))
             return;
@@ -137,7 +154,27 @@ public class MillenniumSleepingTabletPower : ThermalVortexPower, IMillenniumPowe
         // A fresh entry is a new delayed effect, including a replay of the same
         // physical card. An entry during turn-start waits for the next turn.
         _pending.RemoveAll(entry => ReferenceEquals(entry.Source, source));
-        _pending.Add(new PendingTransformation(source, choosePiece, combatState.TurnNumber + 1));
+        _pending.Add(new PendingTransformation(source, state.TurnNumber + 1));
+    }
+
+    internal async Task TransferPendingSource(PlayerChoiceContext ctx, CardModel source, Player recipient)
+    {
+        if (_pending.FirstOrDefault(entry => ReferenceEquals(entry.Source, source)) is not { } pending)
+            return;
+
+        var target = recipient.Creature.GetPower<MillenniumSleepingTabletPower>()
+            ?? await ThermalVortexCommandCompat.ApplyPower<MillenniumSleepingTabletPower>(
+                ctx, recipient.Creature, 1, recipient.Creature, source, false);
+        if (target is null || recipient.PlayerCombatState is not { } recipientState
+            || !ReferenceEquals(source.Owner, recipient) || !IsCurrentSource(pending))
+            return;
+
+        if (_pending.RemoveAll(item => ReferenceEquals(item, pending)) == 0)
+            return;
+        target._pending.RemoveAll(entry => ReferenceEquals(entry.Source, source));
+        target._pending.Add(pending with { DueTurn = recipientState.TurnNumber + 1 });
+        if (_pending.Count == 0 && !_resolving)
+            await PowerCmd.Remove(this);
     }
 
     public override async Task AfterPlayerTurnStart(PlayerChoiceContext ctx, Player player)
@@ -145,9 +182,10 @@ public class MillenniumSleepingTabletPower : ThermalVortexPower, IMillenniumPowe
         if (player?.Creature != Owner || _resolving)
             return;
 
-        _pending.RemoveAll(entry => !IsCurrentSource(entry));
+        _pending.RemoveAll(entry => !IsCurrentSource(entry) || !ReferenceEquals(entry.Source.Owner, player));
+        var turn = player.PlayerCombatState.TurnNumber;
         var due = _pending
-            .Where(entry => entry.DueTurn <= player.PlayerCombatState.TurnNumber)
+            .Where(entry => entry.DueTurn <= turn)
             .ToList();
         var isOperationValid = MonsterFieldService.CaptureMaterialUseValidity(player);
         _resolving = true;
@@ -157,29 +195,22 @@ public class MillenniumSleepingTabletPower : ThermalVortexPower, IMillenniumPowe
             {
                 if (!isOperationValid())
                     return;
-                if (!_pending.Remove(entry) || !IsCurrentSource(entry))
+                var sameEntry = MonsterFieldService.CaptureSharedFieldTarget(player, entry.Source);
+                bool CanTransform() => isOperationValid() && sameEntry() && IsCurrentSource(entry)
+                    && ReferenceEquals(entry.Source.Owner, player)
+                    && _pending.Any(pending => ReferenceEquals(pending, entry));
+                if (!CanTransform())
                     continue;
 
                 Flash();
-                await MonsterFieldService.SendToDiscard(
-                    ctx,
-                    [entry.Source],
-                    this,
-                    MonsterFieldLeaveReason.Transformation);
-                if (!isOperationValid())
-                    return;
-                if (MonsterFieldService.IsOnField(entry.Source))
-                {
-                    // A prevented departure did not complete the conversion.
-                    if (!_pending.Any(pending => ReferenceEquals(pending.Source, entry.Source)))
-                        _pending.Add(entry);
+                var paid = await MonsterFieldService.TryPayMaterial(
+                    ctx, entry.Source, PileType.Discard, this, MonsterFieldLeaveReason.Transformation,
+                    CanTransform, isOperationValid);
+                if (!paid || !isOperationValid())
                     continue;
-                }
 
-                if (entry.ChoosePiece)
-                    await MillenniumSeries.AddChosenSealedPieceToHand(ctx, player, this);
-                else
-                    await MillenniumSeries.AddRandomSealedPieceToHand(player, this);
+                _pending.RemoveAll(pending => ReferenceEquals(pending, entry));
+                await MillenniumSeries.AddRandomSealedPieceToHand(player, this);
             }
         }
         finally
@@ -205,5 +236,5 @@ public class MillenniumSleepingTabletPower : ThermalVortexPower, IMillenniumPowe
         MonsterFieldService.IsOnField(entry.Source)
         && MonsterIdentity.Matches<MillenniumSleepingTablet>(entry.Source);
 
-    private sealed record PendingTransformation(CardModel Source, bool ChoosePiece, int DueTurn);
+    private sealed record PendingTransformation(CardModel Source, int DueTurn);
 }

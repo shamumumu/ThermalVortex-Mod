@@ -147,8 +147,7 @@ internal static class FusionSummonVfx
             finally
             {
                 audio?.Dispose();
-                // Native targeting begins after this call. Hide synchronously;
-                // QueueFree alone could leave a mask visible for one more frame.
+                // Hide synchronously so an additional frame cannot retain the mask.
                 if (GodotObject.IsInstanceValid(layer))
                     layer.Visible = false;
                 if (GodotObject.IsInstanceValid(presentation))

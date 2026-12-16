@@ -1,10 +1,10 @@
-﻿using MegaCrit.Sts2.Core.Commands;
-using MegaCrit.Sts2.Core.Combat;
+﻿using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Powers;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using ThermalVortex.ThermalVortexCode.Cards;
+using ThermalVortex.ThermalVortexCode.MonsterField;
 
 namespace ThermalVortex.ThermalVortexCode.Powers;
 
@@ -19,22 +19,33 @@ public class DarkCyberWorldPower : ThermalVortexPower
 
     public override async Task AfterSideTurnEnd(PlayerChoiceContext ctx, CombatSide combatSide, IEnumerable<Creature> creatures)
     {
-        if (combatSide != Owner.Side || Owner?.Player is null)
+        if (combatSide != Owner.Side || Owner?.Player is null || !creatures.Contains(Owner))
             return;
 
-        var cyberMonsters = CardSelectionHelper.DiscardPileCyberMonsters(Owner.Player);
+        var player = Owner.Player;
+        var valid = MonsterFieldService.CaptureMaterialUseValidity(player);
+        if (!valid())
+            return;
+        var cyberMonsters = CardSelectionHelper.DiscardPileCyberMonsters(player);
         if (cyberMonsters.Count == 0)
             return;
 
-        Flash();
         if (cyberMonsters.Count == 1)
         {
             if (_hasSanity)
                 return;
 
             var victim = cyberMonsters[0];
-            if (CardSelectionHelper.IsCurrentPileCard(Owner.Player, victim, PileType.Discard))
-                await CardCmd.Exhaust(ctx ?? new BlockingPlayerChoiceContext(), victim, false, false);
+            if (CardSelectionHelper.IsCurrentPileCard(player, victim, PileType.Discard))
+            {
+                var single = Patches.DuelPileVisuals.CaptureWorld(player, victim);
+                if (await ExhaustPayment.TryExhaust(ctx ?? new BlockingPlayerChoiceContext(), player, victim, PileType.Discard)
+                    && valid() && ReferenceEquals(Owner, player.Creature))
+                {
+                    Flash();
+                    Patches.DuelPileVisuals.WorldResult(player, single);
+                }
+            }
             return;
         }
 
@@ -47,7 +58,19 @@ public class DarkCyberWorldPower : ThermalVortexPower
             return;
         }
 
-        CyberDevourState.Absorb(devourer, target);
-        await CardCmd.Exhaust(ctx ?? new BlockingPlayerChoiceContext(), target, false, false);
+        var contribution = CyberDevourState.CaptureDevourContribution(target);
+        var pair = Patches.DuelPileVisuals.CaptureWorld(player, target, devourer);
+        if (await ExhaustPayment.TryExhaust(ctx ?? new BlockingPlayerChoiceContext(), player, target, PileType.Discard)
+            && valid() && !devourer.HasBeenRemovedFromState && ReferenceEquals(devourer.Owner, player))
+        {
+            CyberDevourState.Absorb(devourer, contribution);
+            if (ReferenceEquals(Owner, player.Creature))
+            {
+                Flash();
+                Patches.DuelPileVisuals.WorldResult(player, pair);
+            }
+            if (MonsterFieldService.IsOnField(devourer))
+                await CyberDevourState.SynchronizePersistentEffects(ctx, devourer);
+        }
     }
 }

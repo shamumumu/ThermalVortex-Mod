@@ -4,7 +4,9 @@ using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
+using ThermalVortex.ThermalVortexCode.Commands;
 using ThermalVortex.ThermalVortexCode.MonsterField;
+using ThermalVortex.ThermalVortexCode.Powers;
 
 namespace ThermalVortex.ThermalVortexCode.Cards;
 
@@ -13,20 +15,19 @@ public enum MillenniumPieceSummonEffectKind
     Control,
     Draw,
     Energy,
-    Fusion,
-    Heal
+    FusionMaterials,
+    Retain
 }
 
 /// <summary>
-/// Native and inherited summon rewards share one executor. Only the committed
-/// entry dispatcher calls native rewards; OnPlay merely requests a monster body.
+/// Native and inherited summon rewards share one executor. Committed entries and
+/// explicit stage replays call native rewards; OnPlay merely requests a monster body.
 /// </summary>
 public static class MillenniumPieceEffects
 {
-    public const int SummonControlCount = 15;
-    public const int SummonDrawCount = 6;
-    public const int SummonEnergy = 3;
-    public const int SummonHealing = 10;
+    public const int SummonControlCount = 10;
+    public const int SummonDrawCount = 4;
+    public const int SummonEnergy = 2;
     public const int HeldControlCount = 5;
     public const int HeldDrawCount = 2;
     public const int HeldEnergy = 1;
@@ -35,14 +36,6 @@ public static class MillenniumPieceEffects
         card is SealedMillenniumPieceCard piece
             ? ResolveSummonReward(ctx, card, piece.SummonEffectKind)
             : Task.CompletedTask;
-
-    public static bool HasFusionSummonAbility(CardModel card) =>
-        card is ExodiaRightLeg
-        || card is ChaosPhantom phantom && phantom.HasCompleteCopyEffect<MillenniumPieceInheritedEffect>(
-            effect => effect.Kind == MillenniumPieceSummonEffectKind.Fusion)
-        || CyberDevourState.GetOwnInheritedEffects(card)
-            .OfType<MillenniumPieceInheritedEffect>()
-            .Any(effect => effect.Kind == MillenniumPieceSummonEffectKind.Fusion);
 
     internal static async Task ResolveSummonReward(
         PlayerChoiceContext ctx,
@@ -65,12 +58,15 @@ public static class MillenniumPieceEffects
             case MillenniumPieceSummonEffectKind.Energy:
                 await PlayerCmd.GainEnergy(SummonEnergy, owner);
                 break;
-            case MillenniumPieceSummonEffectKind.Heal:
-                await CreatureCmd.Heal(owner.Creature, SummonHealing, false);
+            case MillenniumPieceSummonEffectKind.Retain:
+                if (owner.Creature.GetPower<ExodiaTorsoPower>() is null)
+                    await ThermalVortexCommandCompat.ApplyPower<ExodiaTorsoPower>(
+                        ctx, owner.Creature, 1, owner.Creature, host, false);
                 break;
-            // Right-leg permissions are consumed by the shared summon-event
-            // dispatcher, which merges hand and field sources for that event.
-            case MillenniumPieceSummonEffectKind.Fusion:
+            case MillenniumPieceSummonEffectKind.FusionMaterials:
+                if (owner.Creature.GetPower<ExodiaRightLegPower>() is null)
+                    await ThermalVortexCommandCompat.ApplyPower<ExodiaRightLegPower>(
+                        ctx, owner.Creature, 1, owner.Creature, host, false);
                 break;
         }
     }
@@ -133,7 +129,7 @@ internal sealed class MillenniumPieceInheritedEffect(MillenniumPieceSummonEffect
             MillenniumPieceSummonEffectKind.Control => "pieceControl",
             MillenniumPieceSummonEffectKind.Draw => "pieceDraw",
             MillenniumPieceSummonEffectKind.Energy => "pieceEnergy",
-            MillenniumPieceSummonEffectKind.Fusion => "pieceFusion",
+            MillenniumPieceSummonEffectKind.FusionMaterials => "pieceFusion",
             _ => "pieceHeal"
         };
         var amount = Kind switch
@@ -141,7 +137,6 @@ internal sealed class MillenniumPieceInheritedEffect(MillenniumPieceSummonEffect
             MillenniumPieceSummonEffectKind.Control => MillenniumPieceEffects.SummonControlCount,
             MillenniumPieceSummonEffectKind.Draw => MillenniumPieceEffects.SummonDrawCount,
             MillenniumPieceSummonEffectKind.Energy => MillenniumPieceEffects.SummonEnergy,
-            MillenniumPieceSummonEffectKind.Heal => MillenniumPieceEffects.SummonHealing,
             _ => 1
         };
         var description = new LocString("static_hover_tips", $"THERMALVORTEX_DEVOUR_STATUS.{suffix}");

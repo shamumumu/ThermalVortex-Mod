@@ -44,14 +44,8 @@ public abstract class SealedMillenniumPieceCard(int cost, CardType type, CardRar
         AddKeyword(CardKeyword.Exhaust);
     }
 
-    public override Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source)
-    {
-        var destinationPileType = card?.Pile?.Type;
-        if (destinationPileType is not null)
-            ExodiaTorso.QueueVictoryCheck(card, destinationPileType.Value);
-
-        return Task.CompletedTask;
-    }
+    public override Task AfterCardChangedPiles(CardModel card, PileType oldPileType, AbstractModel source) =>
+        ExodiaTorso.TryResolveVictoryForCurrentPile(card);
 }
 
 internal static class MillenniumSeries
@@ -77,9 +71,7 @@ internal static class MillenniumSeries
             : CardPile.GetCards(player, PileType.Hand).Count(IsMillenniumCard);
 
     internal static int CountMillenniumMonstersOnField(Player player) =>
-        player is null
-            ? 0
-            : MonsterFieldService.GetMonsters(player).Count(IsMillenniumMonster);
+        SharedMonsterField.GetMonsters(player).Count(IsMillenniumMonster);
 
     // Each active Power instance counts once; its Amount does not multiply it.
     internal static int CountMillenniumPowerInstances(MegaCrit.Sts2.Core.Entities.Creatures.Creature owner) =>
@@ -92,14 +84,24 @@ internal static class MillenniumSeries
     internal static bool IsMillenniumMonster(CardModel card) =>
         MonsterIdentity.Matches<IMillenniumMonster>(card);
 
+    internal static bool IsMillenniumFusionMaterial(Player summoner, CardModel card) =>
+        IsMillenniumMonster(card)
+        || (MonsterFieldService.IsFieldMonster(card)
+            && summoner?.Creature?.GetPower<ExodiaRightLegPower>()?.Amount > 0);
+
     internal static async Task<CardModel> AddRandomSealedPieceToHand(Player player, AbstractModel source)
     {
         var card = CreateRandomSealedPiece(player);
         if (card is null)
             return null;
 
-        await ThermalVortexCommandCompat.AddGeneratedCardToCombat(card, PileType.Hand, player, CardPilePosition.Top);
-        return card;
+        // The newly created card belongs to the recipient. Generation hooks
+        // credit the potion user. Native overflow goes to the recipient's discard.
+        var creator = source is PotionModel potion ? potion.Owner : player;
+        var added = await ThermalVortexCommandCompat.AddGeneratedCardToCombat(
+            card, PileType.Hand, creator, CardPilePosition.Top);
+        // SealedMillenniumPieceCard.AfterCardChangedPiles checks victory only on actual hand entry.
+        return added.success ? added.cardAdded : null;
     }
 
     internal static CardModel CreateRandomSealedPiece(Player player)
@@ -107,8 +109,8 @@ internal static class MillenniumSeries
         if (player is null)
             return null;
 
-        var type = SelectRandom(player, SealedPieceTypes);
-        return CreateCard(player, type);
+        var model = GetSealedPieceModel(SelectRandom(player, SealedPieceTypes));
+        return model is null ? null : player.Creature.CombatState.CreateCard(model, player);
     }
 
     internal static async Task<CardModel> AddChosenSealedPieceToHand(
@@ -120,33 +122,31 @@ internal static class MillenniumSeries
         if (!isValid())
             return null;
 
-        var choices = SealedPieceTypes
-            .Select(type => CreateCard(player, type))
-            .Where(card => card is not null)
-            .ToArray();
-        if (choices.Length != SealedPieceTypes.Length)
-            return null;
+        // The selection helper binds owners to display models. Only the final
+        // choice should register a card in the combat's collection.
+        var models = SealedPieceTypes.Select(GetSealedPieceModel).ToArray();
+        var choices = models.Select(model => model.ToMutable()).ToArray();
 
         var chosen = await CardSelectionHelper.ChooseOne(
             ctx, player, choices,
             "THERMALVORTEX-MILLENNIUM_PIECE_CHOICE.selectionPrompt",
             cancelable: false,
             sourceCard: source as CardModel);
-        if (!isValid()
-            || chosen is null
-            || !choices.Any(candidate => ReferenceEquals(candidate, chosen))
-            || !IsSealedPiece(chosen))
+        var index = Array.FindIndex(choices, candidate => ReferenceEquals(candidate, chosen));
+        if (!isValid() || index < 0)
             return null;
 
-        // SimpleGrid combat choices must be mutable cards owned by this combat.
-        // The selected display instance is already the exact generated card.
-        await ThermalVortexCommandCompat.AddGeneratedCardToCombat(
-            chosen,
-            PileType.Hand,
-            player,
-            CardPilePosition.Top);
-        return chosen;
+        var card = player.Creature.CombatState.CreateCard(models[index], player);
+        var added = await ThermalVortexCommandCompat.AddGeneratedCardToCombat(
+            card, PileType.Hand, player, CardPilePosition.Top);
+        return added.success ? added.cardAdded : null;
     }
+
+    internal static IEnumerable<MonsterCard> MainRewardMonsters(Player player) =>
+        RewardPoolCatalog.GetMainRewardCandidates(RewardPoolCardOrigin.ThermalVortex,
+                player.RunState.CardMultiplayerConstraint == CardMultiplayerConstraint.MultiplayerOnly)
+            .OfType<MonsterCard>()
+            .Where(card => card.IsAllowedInRun(player.RunState));
 
     internal static CardModel CreateRandomMainDeckMonster(Player player)
     {
@@ -157,10 +157,7 @@ internal static class MillenniumSeries
         if (rng is null)
             return null;
 
-        var candidates = RewardPoolCatalog
-            .GetMainRewardCandidates(RewardPoolCardOrigin.ThermalVortex)
-            .OfType<MonsterCard>()
-            .ToArray();
+        var candidates = MainRewardMonsters(player).ToArray();
         if (candidates.Length == 0)
             return null;
 
@@ -187,25 +184,17 @@ internal static class MillenniumSeries
         if (MonsterIdentity.Matches(card, type))
             return true;
 
-        var expectedId = type == typeof(ExodiaLeftArm) ? ModelDb.Card<ExodiaLeftArm>().Id.Entry
-            : type == typeof(ExodiaRightArm) ? ModelDb.Card<ExodiaRightArm>().Id.Entry
-            : type == typeof(ExodiaLeftLeg) ? ModelDb.Card<ExodiaLeftLeg>().Id.Entry
-            : type == typeof(ExodiaRightLeg) ? ModelDb.Card<ExodiaRightLeg>().Id.Entry
-            : type == typeof(ExodiaTorso) ? ModelDb.Card<ExodiaTorso>().Id.Entry
-            : null;
-        return expectedId is not null && card.Id.Entry == expectedId;
+        var expected = GetSealedPieceModel(type);
+        return expected is not null && card.Id.Entry == expected.Id.Entry;
     }
 
-    private static CardModel CreateCard(Player player, Type type) =>
-        type switch
-        {
-            _ when type == typeof(ExodiaLeftArm) => player.Creature.CombatState.CreateCard<ExodiaLeftArm>(player),
-            _ when type == typeof(ExodiaRightArm) => player.Creature.CombatState.CreateCard<ExodiaRightArm>(player),
-            _ when type == typeof(ExodiaLeftLeg) => player.Creature.CombatState.CreateCard<ExodiaLeftLeg>(player),
-            _ when type == typeof(ExodiaRightLeg) => player.Creature.CombatState.CreateCard<ExodiaRightLeg>(player),
-            _ when type == typeof(ExodiaTorso) => player.Creature.CombatState.CreateCard<ExodiaTorso>(player),
-            _ => null
-        };
+    private static CardModel GetSealedPieceModel(Type type) =>
+        type == typeof(ExodiaLeftArm) ? ModelDb.Card<ExodiaLeftArm>()
+        : type == typeof(ExodiaRightArm) ? ModelDb.Card<ExodiaRightArm>()
+        : type == typeof(ExodiaLeftLeg) ? ModelDb.Card<ExodiaLeftLeg>()
+        : type == typeof(ExodiaRightLeg) ? ModelDb.Card<ExodiaRightLeg>()
+        : type == typeof(ExodiaTorso) ? ModelDb.Card<ExodiaTorso>()
+        : null;
 
     private static bool IsSealedPieceId(CardModel card)
     {

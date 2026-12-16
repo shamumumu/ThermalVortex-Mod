@@ -9,6 +9,7 @@ using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves.Runs;
+using ThermalVortex.ThermalVortexCode.CardInspection;
 using ThermalVortex.ThermalVortexCode.Cards;
 using ThermalVortex.ThermalVortexCode.RewardPools;
 using ThermalVortexCharacter = ThermalVortex.ThermalVortexCode.Character.ThermalVortex;
@@ -171,7 +172,7 @@ internal static class ArchaicToothCompatibility
         var tips = new List<IHoverTip>();
         foreach (var card in new[] { electric, magnetic, result })
         {
-            tips.AddRange(card.HoverTips);
+            tips.AddRange(PrimaryCardHoverTips.ForCard(card, PileType.None));
             tips.Add(HoverTipFactory.FromCard(card, false));
         }
         return tips.DistinctBy(tip => tip.Id).ToArray();

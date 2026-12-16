@@ -1,6 +1,7 @@
 using BaseLib.Utils;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.MonsterField;
@@ -23,7 +24,12 @@ public class FullArmorThunderLance : XyzMonsterCard, ICyberCopyableEffectProvide
     public override int MaximumMaterials => RequiredMaterials;
     public override int MonsterMaxHp => BaseMaxHp;
     public int CurrentUpkeepBlock => UpgradeVarValue("UpkeepBlock");
-    internal int SummonedTurn { get; private set; } = int.MinValue;
+
+    private IReadOnlyDictionary<Player, int> _turnsAtEntry;
+
+    internal bool CanGrantUpkeep(Player player) =>
+        player?.PlayerCombatState is { } state && _turnsAtEntry is not null
+        && _turnsAtEntry.TryGetValue(player, out var turn) && state.TurnNumber > turn;
 
     public FullArmorThunderLance() : base(CardType.Skill, CardRarity.Basic, TargetType.Self)
     {
@@ -49,8 +55,14 @@ public class FullArmorThunderLance : XyzMonsterCard, ICyberCopyableEffectProvide
         PlayerChoiceContext ctx,
         MonsterFieldEnterEvent enterEvent)
     {
-        SummonedTurn = Owner.PlayerCombatState?.TurnNumber ?? int.MinValue;
-        await ThermalVortexCommandCompat.ApplyPower<FullArmorThunderLancePower>(ctx, Owner.Creature, 1, Owner.Creature, this, false);
+        if (!MonsterSummonEffects.IsStageReplay(this) && Owner.Creature.CombatState is { } combat)
+        {
+            // A later merge or transfer can change the beneficiaries. Extra turns
+            // advance only the players who actually took them.
+            _turnsAtEntry = combat.Players.ToDictionary(player => player,
+                player => player.PlayerCombatState?.TurnNumber ?? int.MinValue, new ReferenceComparer<Player>());
+        }
+        await MonsterFieldOngoingEffects.SynchronizeBoardPowers(ctx, Owner);
     }
 
     protected override void OnUpgrade() => ConstructedUpgrade();

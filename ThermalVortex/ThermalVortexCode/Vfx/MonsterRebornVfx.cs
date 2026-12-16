@@ -1,507 +1,320 @@
-﻿using System;
-using System.Threading.Tasks;
-using Godot;
+﻿using Godot;
+using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Settings;
 
 namespace ThermalVortex.ThermalVortexCode.Vfx;
 
-internal static class MonsterRebornVfx
+// The native cast owns the release cue. None of the animation gates the
+// move to hand, owns a card view, or needs another player's hand contents.
+internal sealed partial class MonsterRebornVfx : Node2D
 {
-    private const double Duration = 1.12d;
-    private const double RebornCueSeconds = 0.56d;
-    private const double TimeoutSeconds = 1.42d;
+    private const float CastLead = .72f;
+    private const float ShortLead = .22f;
+    private Creature _owner;
+    private object _combat;
+    private Control _bounds;
+    private Sprite2D _sprite;
+    private bool _local;
+    private bool _released;
+    private bool _struck;
+    private bool _finished;
+    private float _lead = CastLead;
+    private float _time = -CastLead;
+    private CardModel _reward;
+    private float _flightStart = -1;
 
-    public static async Task PlayAsync(Creature self)
+    private static bool Live(Node node) =>
+        IsInstanceValid(node) && node.IsInsideTree() && !node.IsQueuedForDeletion();
+
+    internal static MonsterRebornVfx Begin(CardModel source)
     {
-        if (Engine.GetMainLoop() is not SceneTree tree || tree.Root is null)
+        MonsterRebornVfx effect = null;
+        try
         {
-            return;
-        }
+            var ui = NCombatRoom.Instance?.Ui;
+            var owner = source.Owner;
+            var actor = owner.Creature.GetCreatureNode();
+            if (SaveManager.Instance?.PrefsSave?.FastMode == FastModeType.Instant
+                || !Live(ui) || !Live(actor) || !Live(actor.Hitbox))
+                return null;
 
-        var viewportSize = tree.Root.GetVisibleRect().Size;
-        if (viewportSize == Vector2.Zero)
-        {
-            return;
-        }
-
-        var layer = new CanvasLayer
-        {
-            Name = "ThermalVortexMonsterRebornVfx",
-            Layer = 133
-        };
-
-        var overlay = new ColorRect
-        {
-            Name = "MonsterRebornOverlay",
-            Color = new Color(0.01f, 0.03f, 0.035f, 0f),
-            Size = viewportSize,
-            ZIndex = 890
-        };
-
-        var flash = new ColorRect
-        {
-            Name = "MonsterRebornFlash",
-            Color = new Color(0.58f, 1f, 0.74f, 0f),
-            Size = viewportSize,
-            ZIndex = 914
-        };
-
-        var root = new Node2D
-        {
-            Name = "MonsterRebornRoot",
-            Position = viewportSize * 0.5f + new Vector2(0f, -16f),
-            ZIndex = 896
-        };
-
-        layer.AddChild(overlay);
-        layer.AddChild(root);
-        layer.AddChild(flash);
-        tree.Root.AddChild(layer);
-
-        BuildGroundCircle(root);
-        BuildSpirit(root);
-        BuildRebornCross(root);
-        BuildParticles(root);
-        BuildReleaseWaves(root, viewportSize);
-
-        var rebornCue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cueSent = false;
-        var completed = false;
-
-        void SignalRebornCue()
-        {
-            if (cueSent)
+            effect = new MonsterRebornVfx
             {
-                return;
-            }
-
-            cueSent = true;
-            rebornCue.TrySetResult();
-        }
-
-        void Complete()
-        {
-            if (completed)
-            {
-                return;
-            }
-
-            completed = true;
-            SignalRebornCue();
-
-            if (GodotObject.IsInstanceValid(layer))
-            {
-                layer.QueueFree();
-            }
-        }
-
-        var tween = layer.CreateTween();
-        tween.SetParallel(true);
-        tween.Finished += Complete;
-
-        tween.TweenProperty(overlay, "color", new Color(0.01f, 0.03f, 0.035f, 0.36f), 0.16d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(overlay, "color", new Color(0.01f, 0.03f, 0.035f, 0f), 0.24d)
-            .SetDelay(0.92d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-
-        tween.TweenProperty(flash, "color", new Color(0.58f, 1f, 0.74f, 0.26f), 0.07d)
-            .SetDelay(0.52d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(flash, "color", new Color(0.58f, 1f, 0.74f, 0f), 0.18d)
-            .SetDelay(0.60d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-
-        AnimateChildren(tween, root);
-
-        var cueTimer = layer.GetTree().CreateTimer(RebornCueSeconds);
-        cueTimer.Timeout += SignalRebornCue;
-
-        var timeout = layer.GetTree().CreateTimer(TimeoutSeconds);
-        timeout.Timeout += Complete;
-
-        await rebornCue.Task;
-    }
-
-    private static void AnimateChildren(Tween tween, Node2D root)
-    {
-        foreach (var child in root.GetChildren())
-        {
-            if (child is not Node2D node)
-            {
-                continue;
-            }
-
-            var name = node.Name.ToString();
-            if (name.StartsWith("GroundCircle", StringComparison.Ordinal))
-            {
-                AnimateGroundCircle(tween, node, ExtractIndex(name));
-            }
-            else if (name.StartsWith("RebornCross", StringComparison.Ordinal))
-            {
-                AnimateCross(tween, node);
-            }
-            else if (name.StartsWith("CrossHalo", StringComparison.Ordinal))
-            {
-                AnimateCrossHalo(tween, node, ExtractIndex(name));
-            }
-            else if (name.StartsWith("Spirit", StringComparison.Ordinal))
-            {
-                AnimateSpirit(tween, node);
-            }
-            else if (name.StartsWith("Particle", StringComparison.Ordinal))
-            {
-                AnimateParticle(tween, node, ExtractIndex(name));
-            }
-            else if (name.StartsWith("ReleaseWave", StringComparison.Ordinal))
-            {
-                AnimateReleaseWave(tween, node, ExtractIndex(name));
-            }
-            else
-            {
-                tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.22d)
-                    .SetDelay(0.92d)
-                    .SetTrans(Tween.TransitionType.Quad)
-                    .SetEase(Tween.EaseType.In);
-            }
-        }
-    }
-
-    private static void AnimateGroundCircle(Tween tween, Node2D node, int index)
-    {
-        var delay = 0.10d + index * 0.04d;
-
-        tween.TweenProperty(node, "scale", Vector2.One, 0.22d)
-            .SetDelay(delay)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0.90f - index * 0.12f), 0.10d)
-            .SetDelay(delay)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "scale", Vector2.One * (1.20f + index * 0.08f), 0.54d)
-            .SetDelay(delay + 0.20d)
-            .SetTrans(Tween.TransitionType.Sine)
-            .SetEase(Tween.EaseType.InOut);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.26d)
-            .SetDelay(0.90d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-    }
-
-    private static void AnimateCross(Tween tween, Node2D node)
-    {
-        tween.TweenProperty(node, "scale", new Vector2(0.86f, 0.86f), 0.24d)
-            .SetDelay(0.12d)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 1f), 0.12d)
-            .SetDelay(0.12d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "scale", new Vector2(0.96f, 0.96f), 0.28d)
-            .SetDelay(0.52d)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.24d)
-            .SetDelay(0.94d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-    }
-
-    private static void AnimateCrossHalo(Tween tween, Node2D node, int index)
-    {
-        tween.TweenProperty(node, "scale", Vector2.One * (1.04f + index * 0.04f), 0.42d)
-            .SetDelay(0.20d)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0.72f - index * 0.12f), 0.12d)
-            .SetDelay(0.20d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "rotation", node.Rotation + Mathf.Tau * (0.16f + index * 0.05f), Duration)
-            .SetTrans(Tween.TransitionType.Sine)
-            .SetEase(Tween.EaseType.InOut);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.24d)
-            .SetDelay(0.94d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-    }
-
-    private static void AnimateSpirit(Tween tween, Node2D node)
-    {
-        tween.TweenProperty(node, "scale", Vector2.One, 0.20d)
-            .SetDelay(0.32d)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0.82f), 0.12d)
-            .SetDelay(0.32d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "position", node.Position + new Vector2(0f, -118f), 0.46d)
-            .SetDelay(0.34d)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.22d)
-            .SetDelay(0.78d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-    }
-
-    private static void AnimateParticle(Tween tween, Node2D node, int index)
-    {
-        var delay = 0.16d + index * 0.004d;
-
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0.82f), 0.08d)
-            .SetDelay(delay)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "position", node.GetMeta("target").AsVector2(), 0.70d)
-            .SetDelay(delay)
-            .SetTrans(Tween.TransitionType.Sine)
-            .SetEase(Tween.EaseType.InOut);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.24d)
-            .SetDelay(0.88d + index * 0.001d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-    }
-
-    private static void AnimateReleaseWave(Tween tween, Node2D node, int index)
-    {
-        var delay = 0.54d + index * 0.04d;
-
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0.78f - index * 0.15f), 0.04d)
-            .SetDelay(delay)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "scale", Vector2.One * (3.3f + index * 0.82f), 0.38d)
-            .SetDelay(delay)
-            .SetTrans(Tween.TransitionType.Cubic)
-            .SetEase(Tween.EaseType.Out);
-        tween.TweenProperty(node, "modulate", new Color(1f, 1f, 1f, 0f), 0.32d)
-            .SetDelay(delay + 0.10d)
-            .SetTrans(Tween.TransitionType.Quad)
-            .SetEase(Tween.EaseType.In);
-    }
-
-    private static void BuildGroundCircle(Node2D root)
-    {
-        var position = new Vector2(0f, 112f);
-        for (var i = 0; i < 3; i++)
-        {
-            var ring = new Node2D
-            {
-                Name = $"GroundCircle{i}",
-                Position = position,
-                Scale = new Vector2(0.18f, 0.18f),
-                Modulate = new Color(1f, 1f, 1f, 0f),
-                ZIndex = 898
+                Name = "MonsterReborn", ZIndex = 30,
+                _owner = owner.Creature, _combat = owner.Creature.CombatState,
+                _bounds = actor.Hitbox, _local = LocalContext.IsMe(owner),
+                _sprite = actor.Visuals?.FindChild("YugiSprite", true, false) as Sprite2D
             };
-
-            var radius = 70f + i * 34f;
-            var color = i == 1
-                ? new Color(1f, 0.82f, 0.30f, 0.62f)
-                : new Color(0.32f, 1f, 0.72f, 0.78f - i * 0.12f);
-            var circle = CreateArc("GroundCircleRing", radius, 0f, Mathf.Tau, 3.5f - i * 0.5f, color);
-            circle.Scale = new Vector2(1f, 0.28f);
-            ring.AddChild(circle);
-
-            root.AddChild(ring);
+            ui.AddChild(effect);
+            return effect;
+        }
+        catch (Exception ex)
+        {
+            if (IsInstanceValid(effect))
+                effect.QueueFree();
+            MainFile.Logger.Info("Monster Reborn VFX skipped: " + ex.Message);
+            return null;
         }
     }
 
-    private static void BuildRebornCross(Node2D root)
+    // On a skipped gesture, overlap the whole short lead with the pile move.
+    internal void Release(bool playedNative)
     {
-        var cross = new Node2D
-        {
-            Name = "RebornCross",
-            Position = new Vector2(0f, -8f),
-            Scale = new Vector2(0.64f, 0.64f),
-            Modulate = new Color(1f, 1f, 1f, 0f),
-            ZIndex = 906
-        };
-
-        cross.AddChild(CreateArc("CrossLoopGlow", 55f, 0f, Mathf.Tau, 10f, new Color(0.32f, 1f, 0.72f, 0.26f))
-            .WithScale(new Vector2(0.86f, 1.10f), new Vector2(0f, -112f)));
-        cross.AddChild(CreateArc("CrossLoop", 48f, 0f, Mathf.Tau, 6f, new Color(0.38f, 1f, 0.72f, 0.92f))
-            .WithScale(new Vector2(0.88f, 1.12f), new Vector2(0f, -112f)));
-        cross.AddChild(CreateLine("CrossStemGlow", new Color(0.86f, 1f, 0.80f, 0.28f), 18f, new Vector2(0f, -60f), new Vector2(0f, 116f)));
-        cross.AddChild(CreateLine("CrossStem", new Color(0.92f, 1f, 0.82f, 0.96f), 8f, new Vector2(0f, -60f), new Vector2(0f, 116f)));
-        cross.AddChild(CreateLine("CrossArmGlow", new Color(1f, 0.78f, 0.28f, 0.30f), 16f, new Vector2(-86f, -8f), new Vector2(86f, -8f)));
-        cross.AddChild(CreateLine("CrossArm", new Color(1f, 0.82f, 0.34f, 0.92f), 7f, new Vector2(-86f, -8f), new Vector2(86f, -8f)));
-        cross.AddChild(CreateLine("CrossSmallArm", new Color(0.38f, 1f, 0.72f, 0.72f), 4f, new Vector2(-50f, 44f), new Vector2(50f, 44f)));
-        cross.AddChild(CreatePolygon("CrossBase", new Color(0.08f, 0.22f, 0.16f, 0.48f),
-            new Vector2(-36f, 116f),
-            new Vector2(36f, 116f),
-            new Vector2(23f, 143f),
-            new Vector2(-23f, 143f)));
-        cross.AddChild(CreateLine("CrossBaseTrace", new Color(1f, 0.82f, 0.34f, 0.76f), 4f,
-            new Vector2(-36f, 116f),
-            new Vector2(36f, 116f),
-            new Vector2(23f, 143f),
-            new Vector2(-23f, 143f),
-            new Vector2(-36f, 116f)));
-
-        root.AddChild(cross);
-
-        for (var i = 0; i < 3; i++)
-        {
-            var halo = CreateArc($"CrossHalo{i}", 110f + i * 48f, 0f, Mathf.Tau, 2f, i == 1
-                ? new Color(1f, 0.82f, 0.34f, 0.44f)
-                : new Color(0.38f, 1f, 0.72f, 0.48f - i * 0.06f));
-            halo.Position = new Vector2(0f, -10f);
-            halo.Scale = new Vector2(0.64f, 0.36f);
-            halo.Modulate = new Color(1f, 1f, 1f, 0f);
-            halo.ZIndex = 900;
-            root.AddChild(halo);
-        }
+        _released = true;
+        if (!playedNative)
+            _lead = ShortLead;
+        _time = playedNative ? 0 : -_lead;
     }
 
-    private static void BuildSpirit(Node2D root)
+    internal void Follow(CardModel added)
     {
-        var spirit = new Node2D
-        {
-            Name = "Spirit",
-            Position = new Vector2(0f, 68f),
-            Scale = new Vector2(0.58f, 0.58f),
-            Modulate = new Color(1f, 1f, 1f, 0f),
-            ZIndex = 904
-        };
-
-        spirit.AddChild(CreateArc("SpiritHeadGlow", 32f, 0f, Mathf.Tau, 9f, new Color(0.62f, 1f, 0.78f, 0.24f))
-            .WithScale(Vector2.One, new Vector2(0f, -34f)));
-        spirit.AddChild(CreateArc("SpiritHead", 22f, 0f, Mathf.Tau, 3f, new Color(0.92f, 1f, 0.82f, 0.62f))
-            .WithScale(new Vector2(0.88f, 1.12f), new Vector2(0f, -34f)));
-        spirit.AddChild(CreatePolygon("SpiritBody", new Color(0.38f, 1f, 0.72f, 0.22f),
-            new Vector2(-32f, -4f),
-            new Vector2(32f, -4f),
-            new Vector2(14f, 62f),
-            new Vector2(-14f, 62f)));
-        spirit.AddChild(CreateLine("SpiritTrace", new Color(0.92f, 1f, 0.82f, 0.48f), 3f, new Vector2(0f, -8f), new Vector2(0f, 58f)));
-
-        root.AddChild(spirit);
+        if (_local)
+            _reward = added;
     }
 
-    private static void BuildParticles(Node2D root)
+    internal void FinishSelection() => _finished = true;
+
+    public override void _Process(double delta)
     {
-        for (var i = 0; i < 72; i++)
+        try
         {
-            var angle = Noise(i, 0.29f) * Mathf.Tau;
-            var radius = 20f + Noise(i, 0.91f) * 238f;
-            var start = new Vector2(Mathf.Cos(angle) * radius, Mathf.Sin(angle) * radius * 0.58f);
-            var rise = 36f + Noise(i, 1.57f) * 118f;
-            var target = start * (0.74f + Noise(i, 2.13f) * 0.20f)
-                + new Vector2((Noise(i, 2.91f) - 0.5f) * 44f, -rise);
-
-            var particle = CreateArc($"Particle{i}", 1.8f + Noise(i, 3.41f) * 2.2f, 0f, Mathf.Tau, 2f, i % 3 == 0
-                ? new Color(1f, 0.84f, 0.30f, 0.70f)
-                : new Color(0.42f, 1f, 0.72f, 0.74f));
-            particle.Position = start;
-            particle.Modulate = new Color(1f, 1f, 1f, 0f);
-            particle.ZIndex = 908;
-            particle.SetMeta("target", Variant.From(target));
-            root.AddChild(particle);
-        }
-    }
-
-    private static void BuildReleaseWaves(Node2D root, Vector2 viewportSize)
-    {
-        var baseRadius = Mathf.Max(92f, Mathf.Min(viewportSize.X, viewportSize.Y) * 0.18f);
-        for (var i = 0; i < 2; i++)
-        {
-            var wave = CreateArc($"ReleaseWave{i}", baseRadius + i * 34f, 0f, Mathf.Tau, 4f - i * 0.5f, i == 0
-                ? new Color(0.92f, 1f, 0.82f, 0.82f)
-                : new Color(0.38f, 1f, 0.72f, 0.58f));
-            wave.Position = new Vector2(0f, 58f);
-            wave.Scale = new Vector2(0.16f, 0.09f);
-            wave.Modulate = new Color(1f, 1f, 1f, 0f);
-            wave.ZIndex = 912;
-            root.AddChild(wave);
-        }
-    }
-
-    private static Line2D CreateArc(string name, float radius, float start, float sweep, float width, Color color)
-    {
-        return new Line2D
-        {
-            Name = name,
-            Points = BuildArcPoints(radius, start, sweep, 72),
-            Width = width,
-            DefaultColor = color,
-            Antialiased = true,
-            ZIndex = 897
-        };
-    }
-
-    private static Vector2[] BuildArcPoints(float radius, float start, float sweep, int segments)
-    {
-        var points = new Vector2[segments + 1];
-        for (var i = 0; i <= segments; i++)
-        {
-            var angle = start + sweep * i / segments;
-            points[i] = Unit(angle) * radius;
-        }
-
-        return points;
-    }
-
-    private static Line2D CreateLine(string name, Color color, float width, params Vector2[] points)
-    {
-        return new Line2D
-        {
-            Name = name,
-            Points = points,
-            Width = width,
-            DefaultColor = color,
-            Antialiased = true,
-            ZIndex = 898
-        };
-    }
-
-    private static Polygon2D CreatePolygon(string name, Color color, params Vector2[] points)
-    {
-        return new Polygon2D
-        {
-            Name = name,
-            Polygon = points,
-            Color = color,
-            ZIndex = 897
-        };
-    }
-
-    private static Vector2 Unit(float angle)
-    {
-        return new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
-    }
-
-    private static int ExtractIndex(string name)
-    {
-        var index = 0;
-        for (var i = 0; i < name.Length; i++)
-        {
-            if (char.IsDigit(name[i]))
+            var mode = SaveManager.Instance?.PrefsSave?.FastMode;
+            if (mode == FastModeType.Instant || (_finished && !_released)
+                || !Live(_bounds) || !_owner.IsAlive || !ReferenceEquals(_owner.CombatState, _combat)
+                || CombatManager.Instance is not { IsInProgress: true, IsOverOrEnding: false } manager)
             {
-                index = index * 10 + (name[i] - '0');
+                QueueFree();
+                return;
+            }
+            if (manager.IsPaused)
+                return;
+
+            // Grand's 12th frame uses the native clock, even in fast mode.
+            var speed = mode == FastModeType.Fast ? 1.75f : 1f;
+            _time = _released
+                ? _time + (float)delta * speed
+                : Mathf.Min(-.008f, _time + (float)delta);
+            if (_released && _time >= 0 && !_struck)
+            {
+                _struck = true;
+                VfxAudioPlayback.TryStart(this, MainFile.ResPath + "/audio/vfx/monster_reborn.ogg", speed);
+            }
+            if (_finished && _time > Mathf.Max(.90f, _flightStart + .61f))
+                QueueFree();
+            else
+                QueueRedraw();
+        }
+        catch (Exception ex)
+        {
+            StopDrawing(ex);
+        }
+    }
+
+    public override void _Draw()
+    {
+        try
+        {
+            if (IsQueuedForDeletion() || !Live(_bounds) || _bounds.Size.Y <= 0)
+                return;
+            var inverse = GetGlobalTransformWithCanvas().AffineInverse();
+            var bounds = inverse * _bounds.GetGlobalTransformWithCanvas();
+            var scale = Mathf.Clamp(bounds.Y.Length() * _bounds.Size.Y / 330f, .45f, 1.35f);
+            var facing = Live(_sprite) && ((inverse * _sprite.GetGlobalTransformWithCanvas()).X.X < 0 ^ _sprite.FlipH)
+                ? -1f : 1f;
+            var contact = bounds * (_bounds.Size * .5f) + new Vector2(286 * facing, -53) * scale;
+            if (_time < .50f)
+            {
+                DrawSetTransform(contact, 0, new Vector2(facing * scale, scale));
+                DrawReach(Mathf.Clamp(1 + _time / _lead, 0, 1), Mathf.Max(0, _time));
+                DrawSetTransform(Vector2.Zero);
+            }
+
+            if (_time < .14f || _reward?.Pile?.Type != PileType.Hand
+                || NPlayerHand.Instance is not { } hand || !Live(hand)
+                || !FormlessHandVfx.Locate(this, hand.GetCard(_reward), _reward, .21f,
+                    out var end, out var angle, out var width))
+                return;
+
+            // Re-read the actual card after any change to the fan.
+            if (_flightStart < 0)
+                _flightStart = _time;
+            DrawReturn(contact, end, angle, width, scale, _time - _flightStart);
+        }
+        catch (Exception ex)
+        {
+            StopDrawing(ex);
+        }
+    }
+
+    private void StopDrawing(Exception ex)
+    {
+        QueueFree();
+        MainFile.Logger.Info("Monster Reborn VFX stopped: " + ex.Message);
+    }
+
+    // Local (0,0) is the fingertip touching the long lower ray of the star in G.
+    private static readonly Color Ink = new("0b0b0b");
+    private static readonly Color Paper = new("f8f8f8");
+
+    private void DrawReach(float reach, float age)
+    {
+        var open = Mathf.SmoothStep(.04f, .59f, reach);
+        var vanish = Mathf.SmoothStep(.11f, .42f, age);
+        var light = Mathf.SmoothStep(0, .055f, age) * (1 - Mathf.SmoothStep(.06f, .22f, age));
+        var strength = open * (1 - vanish);
+        if (strength > .008f)
+        {
+            var spread = .45f + .55f * open + .13f * light;
+            var black = new Color(Ink, strength * .95f);
+            // The outer brush and rising white horizon have distinct centres.
+            Wash(new Vector2(0, 6), new Vector2(148, 156) * spread, black);
+            var rise = Mathf.SmoothStep(.14f, .95f, reach);
+            var radius = new Vector2(138, 78) * (spread + light * .14f);
+            Wash(new Vector2(0, 94 + (1 - rise) * 35), radius, new Color(Paper, strength));
+
+            var curl = 1 - Mathf.SmoothStep(.23f, .90f, reach) + .38f * vanish;
+            var shift = new Vector2(-10, 35) * (1 - rise) + new Vector2(-6, 18) * vanish;
+            var indexCurl = 1 - Mathf.SmoothStep(.30f, 1, reach) + .43f * vanish;
+            DrawHand(shift, curl, indexCurl, new Color(Ink, strength));
+        }
+
+        var ignite = Mathf.SmoothStep(.12f, .6f, reach) * (1 - Mathf.SmoothStep(.085f, .26f, age));
+        if (ignite > .01f)
+        {
+            var center = Vector2.Up * (71 - 7 * light);
+            var size = ignite * (1 + light * .7f);
+            Star(center, 43 * size, 42 * size, 71 * ignite + 15 * light, new Color(Paper, ignite));
+            DrawLine(center, Vector2.Up * (71 - 68 * ignite), new Color(Colors.White, ignite), 1.1f, true);
+        }
+        if (age <= 0)
+            return;
+
+        // A compressed white stroke snaps open, then peels off into flecks.
+        var fling = 1 - Mathf.Pow(1 - Mathf.Min(1, age / .46f), 3);
+        var fade = 1 - Mathf.SmoothStep(.095f, .46f, age);
+        if (light > .01f)
+        {
+            DrawCircle(Vector2.Zero, 53 * light, new Color(Colors.White, .17f * light));
+            Star(Vector2.Zero, 193 * light, 98 * light, 105 * light, new Color(Colors.White, light));
+        }
+        for (var i = 0; i < 17 && fade > .01f; i++)
+        {
+            var dir = Vector2.FromAngle(2.4f * i + .28f);
+            var point = dir * (10 + fling * (131 + 56 * Mathf.Sin(7.7f * i)));
+            point.Y -= 64 * age - 130 * age * age;
+            var tint = (i % 3 == 0) ? Ink : Paper;
+            DrawLine(point - dir * (26 * fade), point, new Color(tint, fade), (2 + i % 4) * fade, true);
+        }
+    }
+
+    // Stable bristle marks follow the spreading wash, without frame noise.
+    private void Wash(Vector2 center, Vector2 radius, Color tint)
+    {
+        const int count = 72;
+        Span<Vector2> rim = stackalloc Vector2[count];
+        for (var i = 0; i < count; i++)
+        {
+            var u = Vector2.FromAngle(i * Mathf.Tau / count);
+            var noise = Mathf.Sin(i * 41.76f) + .52f * Mathf.Sin(i * 7.3f);
+            var edge = center + radius * u;
+            rim[i] = edge + u * (noise * 2.8f);
+            if (i % 2 == 0)
+                DrawLine(edge - u * 3, edge + u * (6 + noise * 4) + u.Orthogonal() * 10,
+                    new Color(tint, tint.A * .58f), 1.5f, true);
+        }
+        DrawColoredPolygon(rim, tint, default, null);
+    }
+
+    private void DrawHand(Vector2 offset, float curl, float indexCurl, Color color)
+    {
+        // The wrist is planted at the lower edge while the palm rises.
+        Span<Vector2> palm = stackalloc Vector2[]
+        {
+            new Vector2(-55, 177) + offset * .5f, new Vector2(-47, 135) + offset, new Vector2(-56, 104) + offset,
+            new Vector2(-49, 93) + offset, new Vector2(-34, 87) + offset, new Vector2(-27, 70) + offset,
+            new Vector2(-4, 71) + offset, new Vector2(17, 82) + offset, new Vector2(30, 100) + offset,
+            new Vector2(28, 115) + offset, new Vector2(3, 138) + offset, new Vector2(-5, 177) + offset * .5f
+        };
+        DrawColoredPolygon(palm, color, default, null);
+
+        // Joint vectors at full extension. Bend each phalanx around its parent
+        // rather than scaling the silhouette; the index is the last to uncurl.
+        Finger(new Vector2(-45, 110) + offset, new(-6,-17), new(-7,-16), new(-10,-7), 12, -.5f * curl, color);
+        Finger(new Vector2(-19, 78) + offset, new(4,-34), new(8,-23), new(7,-14), 11, indexCurl, color, highlight: true);
+        Finger(new Vector2(0, 82) + offset, new(14,-28), new(12,-15), new(11,-1), 10, .8f * curl, color);
+        Finger(new Vector2(15, 95) + offset, new(12,-20), new(14,-11), new(8,4), 9, .7f * curl, color);
+        Finger(new Vector2(23, 110) + offset, new(17,-14), new(11,-6), new(6,8), 8, .65f * curl, color);
+    }
+
+    private void Finger(Vector2 root, Vector2 first, Vector2 second, Vector2 third,
+        float width, float curl, Color color, bool highlight = false)
+    {
+        var joint = root + first.Rotated(.29f * curl);
+        var knuckle = joint + second.Rotated(.81f * curl);
+        var tip = knuckle + third.Rotated(1.57f * curl);
+        DrawLine(root, joint, color, width * 2, true);
+        DrawLine(joint, knuckle, color, width * 1.72f, true);
+        DrawLine(knuckle, tip, color, width * 1.38f, true);
+        DrawCircle(joint, width, color, true, -1, true);
+        DrawCircle(knuckle, width * .86f, color, true, -1, true);
+        DrawCircle(tip, width * .64f, color, true, -1, true);
+        if (highlight)
+            DrawArc(tip, width * .64f, -3, -.3f, 13, new Color(Paper, color.A), 1.5f, true);
+    }
+
+    private void Star(Vector2 center, float halfWidth, float top, float bottom, Color tint)
+    {
+        var x = halfWidth * .18f;
+        var y = top * .17f;
+        Span<Vector2> shape = stackalloc Vector2[]
+        {
+            center + Vector2.Up * top, center + new Vector2(x, -y),
+            center + Vector2.Right * halfWidth, center + new Vector2(x, y),
+            center + Vector2.Down * bottom, center + new Vector2(-x, y),
+            center + Vector2.Left * halfWidth, center + new Vector2(-x, -y)
+        };
+        DrawColoredPolygon(shape, tint, default, null);
+    }
+
+    private void DrawReturn(Vector2 from, Vector2 to, float angle, float width, float scale, float age)
+    {
+        if (age > .59f)
+            return;
+        var head = Mathf.SmoothStep(0, .36f, age);
+        var tail = Mathf.SmoothStep(.105f, .48f, age);
+        var sweep = Mathf.Sign(to.X - from.X) * scale;
+        var a = from + new Vector2(156 * sweep, -66 * scale);
+        var b = to + new Vector2(-43 * sweep, -154 * scale);
+        var tip = from.BezierInterpolate(a, b, to, head);
+        var fade = 1 - Mathf.SmoothStep(.38f, .59f, age);
+        if (head > tail)
+        {
+            var previous = from.BezierInterpolate(a, b, to, tail);
+            for (int i = 1; i <= 28; ++i)
+            {
+                var u = i / 28f;
+                var point = from.BezierInterpolate(a, b, to, Mathf.Lerp(tail, head, u));
+                var side = (point - previous).Normalized().Orthogonal() * scale;
+                var weight = scale * (1 + 8 * Mathf.Sin(2.6f * u)) * fade;
+                DrawLine(previous, point, new Color(Ink, .49f * fade), weight * 1.6f, true);
+                DrawLine(previous, point, new Color(Paper, u * fade), weight, true);
+                DrawLine(previous + side * 9, point + side * 9, new Color(Paper, .72f * u * fade), scale, true);
+                previous = point;
             }
         }
-
-        return index;
-    }
-
-    private static float Noise(int index, float seed)
-    {
-        return Mathf.PosMod(Mathf.Sin(index * 12.9898f + seed * 78.233f) * 43758.5453f, 1f);
-    }
-
-    private static T WithScale<T>(this T node, Vector2 scale, Vector2 position)
-        where T : Node2D
-    {
-        node.Scale = scale;
-        node.Position = position;
-        return node;
+        var landing = Mathf.SmoothStep(.27f, .37f, age);
+        var radius = (15 * scale + width * .18f * landing) * fade;
+        if (radius <= .1f)
+            return;
+        DrawSetTransform(tip, angle * landing, Vector2.One);
+        Star(Vector2.Zero, radius, radius * .9f, radius * 1.26f, new Color(Colors.White, fade));
     }
 }
