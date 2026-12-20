@@ -4,30 +4,38 @@
 
 模组包含 **126 张角色相关卡牌**，其中 **7 张为多人限定**。开局前可以自定义奖励候选池，决定这局冒险有机会获得哪些牌。
 
-**[下载 v0.1.3 完整安装包](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.3/Yugi-Mod-v0.1.3.zip)** · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
+**[下载 v0.1.4 完整安装包](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/Yugi-Mod-v0.1.4.zip)** · [仅下载模组](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
 
-## v0.1.3 更新重点
+## v0.1.4 更新重点
 
-| 相比 [v0.1.2](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.2) | 这次有什么变化 |
+「无限泡影」有了专属演出。能力生效时，泡膜会包住敌人的意图图标。等到敌人的行动被无效时，虎爪才会划破泡膜。封印和破裂各有一段音效。
+
+「无限泡影」「落穴」和下列四张牌都换了新卡图。这四张牌的中英文名称也已更新，卡牌效果和数值不变。
+
+| [v0.1.3](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.3) 旧名 | v0.1.4 新名 |
 |---|---|
-| **新增 · 多人协作** | 角色相关卡牌从 119 张增至 126 张。新增的 7 张包括 5 张主牌、1 张额外怪兽和 1 张衍生牌。 |
-| **新增 · 战斗教程** | 点击战斗界面的「教程」打开「千年积木手册」，查看怪兽承伤与融合示例，或在「关键词」页搜索术语。悬停手牌或场上怪兽时，左侧会显示放大预览。 |
-| **新增 · 遗物与药水** | 新增 7 种遗物和 3 种专属药水。持有「耀圣舞台」时，试试用「军令药水」把怪兽从两侧移入中央，让它的效果再结算一次。 |
-| **调整 · 卡牌效果** | 「融合之门」未能完成召唤时不再额外扣血。「拉之翼神龙-不死鸟」被击杀时改为获得 1 层无实体，原先的共同复活效果已移除。 |
-| **更新 · 卡图与演出** | 「死者苏生」换上新卡图，回手时有白光跟随。「激流葬」发动时，横浪会冲向敌阵。两张牌都加入了专属音效。 |
+| 断路护符兽 | 烬翼蛾 |
+| 休眠磁场兽 | 缄默修女 |
+| 教导的惩罚 | 冥界的天秤 |
+| 旧神 努茨 | 陨星女神 努茨 |
 
-[查看新版完整说明与卡牌调整对照](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.3) · [查看两个版本的源码差异](https://github.com/shamumumu/ThermalVortex-Mod/compare/v0.1.2...v0.1.3)
+[完整更新说明与 SHA-256 校验文件](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) · [对比 v0.1.3 和 v0.1.4 源码](https://github.com/shamumumu/ThermalVortex-Mod/compare/v0.1.3...v0.1.4)
 
 ## 下载与安装
 
-适用于 Windows Steam 版。**最低游戏版本从 0.113.1 提高到 0.114.0**。请下载 `Yugi-Mod-v0.1.3.zip`，包内已附 **BaseLib 3.4.8** 和配套兼容助手。
+适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。两个安装包任选一个。
+
+| 适用情况 | 下载 | 解压后如何安装 |
+|---|---|---|
+| 首次安装或尚未安装 BaseLib | [完整包 Yugi-Mod-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/Yugi-Mod-v0.1.4.zip) | 将 `mods` 文件夹合并到游戏根目录。包内附 BaseLib 3.4.8 和兼容助手。 |
+| 已有 BaseLib 3.4.8 或更新版及兼容助手 | [独立包 ThermalVortex-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) | 将 `ThermalVortex` 文件夹放入游戏的 `mods` 目录。 |
 
 1. 退出游戏。在 Steam 库中右键《杀戮尖塔 2》，选择「管理 → 浏览本地文件」打开游戏根目录。
-2. 解压安装包，将其中的 `mods` 文件夹合并到游戏根目录。已有完整的 BaseLib 3.4.8 或更新版时，只需复制包内的 `mods/ThermalVortex` 文件夹到游戏的 `mods` 目录。游戏中只保留一套 BaseLib 及其配套兼容助手。
+2. 如果是升级，先把旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份。按上表安装所选的 ZIP，只保留一套 BaseLib 及其配套兼容助手。
 3. 确认安装后的文件路径为 `游戏根目录/mods/ThermalVortex/ThermalVortex.dll`。
 4. 启动游戏，按提示启用模组，在角色选择界面选择「武藤游戏」。
 
-更新时先退出游戏，再用新版安装包中的 `ThermalVortex` 文件夹替换游戏里的同名模组目录。联机参与者请使用相同的游戏、武藤游戏和 BaseLib 版本。
+联机参与者请使用相同的游戏、武藤游戏和 BaseLib 版本。
 
 ## 怪兽场
 
