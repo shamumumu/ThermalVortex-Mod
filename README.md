@@ -4,7 +4,7 @@
 
 模组包含 **126 张角色相关卡牌**，其中 **7 张为多人限定**。开局前可以自定义奖励候选池，决定这局冒险有机会获得哪些牌。
 
-**[下载 v0.1.4 完整安装包](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/Yugi-Mod-v0.1.4.zip)** · [仅下载模组](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
+**[下载武藤游戏 v0.1.4](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip)** · [下载 BaseLib 3.4.8（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
 
 ## v0.1.4 更新重点
 
@@ -23,17 +23,12 @@
 
 ## 下载与安装
 
-适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。两个安装包任选一个。
-
-| 适用情况 | 下载 | 解压后如何安装 |
-|---|---|---|
-| 首次安装或尚未安装 BaseLib | [完整包 Yugi-Mod-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/Yugi-Mod-v0.1.4.zip) | 将 `mods` 文件夹合并到游戏根目录。包内附 BaseLib 3.4.8 和兼容助手。 |
-| 已有 BaseLib 3.4.8 或更新版及兼容助手 | [独立包 ThermalVortex-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) | 将 `ThermalVortex` 文件夹放入游戏的 `mods` 目录。 |
+适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。本版单独提供模组。已有 **BaseLib 3.4.8 或更新版**及配套兼容助手的玩家只需下载武藤游戏。
 
 1. 退出游戏。在 Steam 库中右键《杀戮尖塔 2》，选择「管理 → 浏览本地文件」打开游戏根目录。
-2. 如果是升级，先把旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份。按上表安装所选的 ZIP，只保留一套 BaseLib 及其配套兼容助手。
-3. 确认安装后的文件路径为 `游戏根目录/mods/ThermalVortex/ThermalVortex.dll`。
-4. 启动游戏，按提示启用模组，在角色选择界面选择「武藤游戏」。
+2. **首次安装 BaseLib** 时，新建 `mods/BaseLib` 文件夹，将 [BaseLib 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) 中的 5 个文件全部解压到该文件夹。已有符合要求的版本时跳过此步。
+3. **安装武藤游戏** 时，将 [ThermalVortex-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) 里的 `ThermalVortex` 文件夹放入 `mods`。升级前先将旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份，保留原有 BaseLib。
+4. 确认文件路径为 `游戏根目录/mods/ThermalVortex/ThermalVortex.dll`。启动游戏，按提示启用模组，在角色选择界面选择「武藤游戏」。
 
 联机参与者请使用相同的游戏、武藤游戏和 BaseLib 版本。
 
@@ -97,6 +92,6 @@
 
 制作者为 [shamumumu](https://github.com/shamumumu)。模组使用 C#、.NET 9、Godot 4.5.1、BaseLib 和 Harmony。
 
-本项目为非官方同人模组。部分角色、卡名、图像、动画和音效取材于相关作品，美术与演出也包含 AI 辅助制作及素材加工。第三方组件与许可说明随安装包提供。
+本项目为非官方同人模组。部分角色、卡名、图像、动画和音效取材于相关作品，美术与演出也包含 AI 辅助制作及素材加工。详见[第三方组件与许可说明](THIRD_PARTY_NOTICES.md)。
 
 遇到问题或有玩法建议，欢迎[提交 Issue](https://github.com/shamumumu/ThermalVortex-Mod/issues)。反馈时请附上游戏版本、模组版本、同时启用的其他模组和复现步骤。涉及卡牌结算时，可以附上卡名与截图。

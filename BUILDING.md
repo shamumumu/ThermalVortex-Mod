@@ -17,4 +17,4 @@ $dotnet = (Get-Command dotnet).Source
 
 融合卡框、立绘边框、标题条、类型牌匾和稀有度 Shader 在运行时读取玩家游戏资源；源码和模组包不含这九项原版副本。独立融合预览须先加载合法安装的游戏 PCK。
 
-游玩请从 [v0.1.4 发布页](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) 下载完整包 `Yugi-Mod-v0.1.4.zip`。已有 BaseLib 3.4.8 或更新版及兼容助手时，可下载独立包 `ThermalVortex-v0.1.4.zip`。GitHub 自动生成的源码压缩包供开发使用。
+游玩请从 [v0.1.4 发布页](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) 下载 `ThermalVortex-v0.1.4.zip`。需要另行安装 [BaseLib 3.4.8（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) 或更新版及配套兼容助手。GitHub 自动生成的源码压缩包供开发使用。
