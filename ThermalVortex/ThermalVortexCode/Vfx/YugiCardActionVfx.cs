@@ -58,7 +58,7 @@ internal static class YugiCardActionVfx
         return card switch
         {
             FurnaceStartup or GoldSarcophagus or HopeForEscape
-                or InfiniteImpermanence or MagicalHats or MonsterReborn
+                or MagicalHats or MonsterReborn
                 or PotOfDesires or PotOfExtravagance or PotOfGreed
                 or SolemnStrike or SolemnWarning or AliceInWonderland
                 or CyberSymbiosis or FusionGate or LimiterRemoval

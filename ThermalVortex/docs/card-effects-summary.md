@@ -51,8 +51,8 @@
 | 黑魔导 | THERMALVORTEX-DARK_MAGICIAN | 主牌奖励可选候选 | 技能 | 罕见 |
 | 暗黑界的取引 | THERMALVORTEX-DARK_WORLD_DEALINGS | 主牌奖励可选候选 | 技能 | 普通 |
 | 次元扩张 | THERMALVORTEX-DIMENSIONAL_EXPANSION | 主牌奖励可选候选 | 能力 | 罕见 |
-| 教导的惩罚 | THERMALVORTEX-DOGMATIKA_PUNISHMENT | 主牌奖励可选候选 | 技能 | 罕见 |
-| 旧神 努茨 | THERMALVORTEX-ELDER_ENTITY_NTSS | 主牌奖励可选候选 | 技能 | 罕见 |
+| 冥界的天秤 | THERMALVORTEX-DOGMATIKA_PUNISHMENT | 主牌奖励可选候选 | 技能 | 罕见 |
+| 陨星女神 努茨 | THERMALVORTEX-ELDER_ENTITY_NTSS | 主牌奖励可选候选 | 技能 | 罕见 |
 | β号磁圈 | THERMALVORTEX-ELECTRODE | 主牌奖励可选候选 | 技能 | 稀有 |
 | β号电圈 | THERMALVORTEX-EXTERNAL_COMBUSTION | 主牌奖励可选候选 | 攻击 | 罕见 |
 | 禁忌的圣杯 | THERMALVORTEX-FORBIDDEN_CHALICE | 主牌奖励可选候选 | 技能 | 罕见 |
@@ -119,12 +119,12 @@
 | 千年守护神·艾库佐尼亚 | THERMALVORTEX-EXODIA_GUARDIAN | 额外牌组奖励可选候选 | 技能 | 基础 |
 | 励辉重启骑士 | THERMALVORTEX-BRILLIANT_REBOOT_KNIGHT | 额外牌组奖励可选候选 | 攻击 | 基础 |
 | 电子嵌合龙 | THERMALVORTEX-CHIMERATECH_OVERDRAGON | 额外牌组奖励可选候选 | 攻击 | 稀有 |
-| 断路护符兽 | THERMALVORTEX-CIRCUIT_TALISMAN_BEAST | 额外牌组奖励可选候选 | 技能 | 基础 |
+| 烬翼蛾 | THERMALVORTEX-CIRCUIT_TALISMAN_BEAST | 额外牌组奖励可选候选 | 技能 | 基础 |
 | 电子龙无限 | THERMALVORTEX-CYBER_DRAGON_INFINITY | 额外牌组奖励可选候选 | 攻击 | 稀有 |
 | 电子终结龙 | THERMALVORTEX-CYBER_END_DRAGON | 额外牌组奖励可选候选 | 技能 | 稀有 |
 | 导爆 | THERMALVORTEX-DETONATION | 固定起始额外牌 | 攻击 | 基础 |
 | 天霆炉神 | THERMALVORTEX-DIVINE_ARSENAL_FURNACE_GOD | 额外牌组奖励可选候选 | 攻击 | 基础 |
-| 休眠磁场兽 | THERMALVORTEX-DORMANT_MAGNETIC_FIELD_BEAST | 额外牌组奖励可选候选 | 技能 | 基础 |
+| 缄默修女 | THERMALVORTEX-DORMANT_MAGNETIC_FIELD_BEAST | 额外牌组奖励可选候选 | 技能 | 基础 |
 | 全装甲雷枪 | THERMALVORTEX-FULL_ARMOR_THUNDER_LANCE | 额外牌组奖励可选候选 | 技能 | 基础 |
 | 纳祭魔 | THERMALVORTEX-RELINQUISHED | 额外牌组奖励可选候选 | 技能 | 稀有 |
 | 涡旋 | THERMALVORTEX-VORTEX | 额外牌组奖励可选候选 | 技能 | 稀有 |
@@ -1026,7 +1026,7 @@
 
 **实现位置：** [NewMainDeckCards.cs](../ThermalVortexCode/Cards/NewMainDeckCards.cs)；[NewCardPowers.cs](../ThermalVortexCode/Powers/NewCardPowers.cs)
 
-### 教导的惩罚 · `DogmatikaPunishment`
+### 冥界的天秤 · `DogmatikaPunishment`
 
 内部名称：`THERMALVORTEX-DOGMATIKA_PUNISHMENT`。所属牌池：主牌奖励可选候选；类型：技能；稀有度：罕见。
 
@@ -1050,11 +1050,11 @@
 
 **升级实际效果：** 费用1。选择1名敌人，消耗本场额外牌组中生命上限严格大于其当前生命的1只怪兽，直接击杀该敌人。
 
-**必要条件与实现补充：** 目标必须存活、可命中、属于同一场战斗，且有合格额外牌才能打出/提交。额外牌生命使用其当前预览初始上限（包含模型及成长规则）；消耗前重新核对目标及比较。目标生命减少至0不是本卡的伤害公式，而是 Kill 命令。消耗可触发断路护符兽格挡。
+**必要条件与实现补充：** 目标必须存活、可命中、属于同一场战斗，且有合格额外牌才能打出/提交。额外牌生命使用其当前预览初始上限（包含模型及成长规则）；消耗前重新核对目标及比较。目标生命减少至0不是本卡的伤害公式，而是 Kill 命令。消耗可触发烬翼蛾格挡。
 
 **实现位置：** [DogmatikaPunishment.cs](../ThermalVortexCode/Cards/DogmatikaPunishment.cs)；[ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs)；[MonsterFieldHealthService.cs](../ThermalVortexCode/MonsterField/MonsterFieldHealthService.cs)
 
-### 旧神 努茨 · `ElderEntityNtss`
+### 陨星女神 努茨 · `ElderEntityNtss`
 
 内部名称：`THERMALVORTEX-ELDER_ENTITY_NTSS`。所属牌池：主牌奖励可选候选；类型：技能；稀有度：罕见。
 
@@ -3093,7 +3093,7 @@
 
 **实现位置：** [ChimeratechOverdragon.cs](../ThermalVortexCode/Cards/ChimeratechOverdragon.cs)；[ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs)；[CyberSeries.cs](../ThermalVortexCode/Cards/CyberSeries.cs)
 
-### 断路护符兽 · `CircuitTalismanBeast`
+### 烬翼蛾 · `CircuitTalismanBeast`
 
 内部名称：`THERMALVORTEX-CIRCUIT_TALISMAN_BEAST`。所属牌池：额外牌组奖励可选候选；类型：技能；稀有度：基础。
 
@@ -3269,7 +3269,7 @@
 
 **实现位置：** [DivineArsenalFurnaceGod.cs](../ThermalVortexCode/Cards/DivineArsenalFurnaceGod.cs)；[ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs)；[ThermalVortexCombatVfx.cs](../ThermalVortexCode/Vfx/ThermalVortexCombatVfx.cs)；`.tools/nuget-packages/alchyr.sts2.baselib/3.1.2/lib/net9.0/BaseLib.dll`
 
-### 休眠磁场兽 · `DormantMagneticFieldBeast`
+### 缄默修女 · `DormantMagneticFieldBeast`
 
 内部名称：`THERMALVORTEX-DORMANT_MAGNETIC_FIELD_BEAST`。所属牌池：额外牌组奖励可选候选；类型：技能；稀有度：基础。
 

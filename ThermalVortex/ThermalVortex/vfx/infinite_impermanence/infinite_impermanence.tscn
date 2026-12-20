@@ -1,0 +1,23 @@
+[gd_scene load_steps=5 format=3]
+
+[ext_resource type="Script" path="infinite_impermanence.gd" id="1_seal"]
+[ext_resource type="Script" path="foam.gd" id="2_foam"]
+[ext_resource type="Shader" path="tiger_claw.gdshader" id="3_claw"]
+
+[sub_resource type="ShaderMaterial" id="ClawInk"]
+resource_local_to_scene = true
+shader = ExtResource("3_claw")
+
+[node name="InfiniteImpermanence" type="Node2D"]
+script = ExtResource("1_seal")
+
+[node name="Claw" type="Sprite2D" parent="."]
+visible = false
+material = SubResource("ClawInk")
+texture_filter = 4
+centered = false
+offset = Vector2(0, -590)
+
+[node name="Foam" type="Node2D" parent="."]
+visible = false
+script = ExtResource("2_foam")

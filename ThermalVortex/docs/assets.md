@@ -161,18 +161,20 @@ PNG 在安装打包时会转换为 `.ctex` 并保留 `.png.import` 映射，包�
 
 ## 独立制作入口
 
-独立工程用于修改与复用模型。实际战斗中的透明帧和触发条件见下方动作说明。
+实际战斗中的透明帧和触发条件见下方动作说明。
 
 | 制作内容 | 当前资料入口 |
 | --- | --- |
-| 武藤游戏角色母模型与动作 | [角色动作制作入口](../../outputs/yugi_character_rig/README.md)，保留模型维护、动作触发、施法与原生参考资料。 |
+| 武藤游戏角色动作 | [卡牌动作分配与原生动作参考](../../outputs/yugi_character_rig/README.md) |
 | 建筑师结尾暗游戏 | [结尾立绘记录](../../outputs/ending_visual_yami/README.md)，保留母图、透明加工与对齐说明。 |
 
 ## 原生透明待机与卡牌动作
 
 新角色动作直接来自用户提供的 `Downloads/待机`、`Downloads/单手魔法`、`Downloads/大魔法` PNG 原生 Alpha；没有沿用录屏或 MP4 的抠图遮罩。三段各25帧，待机保留7 fps（约3.57秒），两段施法均为16.666667 fps（1.5秒）。生产资源位于 `images/charui/actions/ludo_native/{idle,single,grand}`，统一768×614画布，`sequence.json`记录脚底锚点、人物高度、帧率和释放帧；控制器按旧静态立绘的鞋底位置和实际人物高度对齐。
 
-`YugiNativeActionController`在战斗人物创建后接管待机。角色动作由统一的内部动作分配器按所属玩家从手牌手动打出的首次结算分配：非额外怪兽使用单手小魔法，额外卡组怪兽即使临时经过手牌也不触发角色动作；用户明确选择的19张非怪兽牌使用双手大魔法；“打击”使用原丢卡牌动作，其余非怪兽牌无角色动作。禁忌的圣杯（`ForbiddenChalice`）不再绑定试播动作。完整确认名单见[卡牌动作分配方案](../../outputs/yugi_character_rig/卡牌动作分配方案.md)。
+`YugiNativeActionController`在战斗人物创建后接管待机。角色动作由统一的内部动作分配器按所属玩家从手牌手动打出的首次结算分配。非额外怪兽使用单手小魔法，额外卡组怪兽即使临时经过手牌也不触发角色动作。18张非怪兽牌使用双手大魔法。“打击”使用原丢卡牌动作，其余非怪兽牌无角色动作。禁忌的圣杯（`ForbiddenChalice`）和无限泡影（`InfiniteImpermanence`）不绑定通用施法。当前分配见 [YugiCardActionVfx](../ThermalVortexCode/Vfx/YugiCardActionVfx.cs)。
+
+无限泡影采用[浮世绘泡中虎卡图、虎爪和两段音效](../../outputs/yugi-art-workshop/infinite-impermanence/ukiyo-production/README.md)。能力生效时，泡膜用 0.10 秒圈住目标的实际意图图标。只有该能力确实无效行动时，虎爪才在原位置划破泡膜，浪花在 0.30 秒内收净。两段分别播放 `audio/vfx/infinite_impermanence_seal.ogg` 和 `audio/vfx/infinite_impermanence_break.ogg`，均不等待动画结束。绘制场景位于 `vfx/infinite_impermanence/`。
 
 小／大魔法分别在第5、12帧解锁牌效，画面与声音继续收尾再回待机；死者苏生（`MonsterReborn`）在选定有效回收目标后播放大魔法，身前的手影在释放时触及十字星。未播放大魔法时，短版触星与回手同时进行。自动打出、自动召唤、变身、返场不触发角色动作；千年十字只播放自身的大魔法，自动召出的幻之召唤神不追加角色动作。同次出牌的复制效果、多段伤害与重复结算不重播。丢卡牌动作通过暂停租约共存，卡牌与怪兽自身的特效、声音及现有结算时序保留。
 
