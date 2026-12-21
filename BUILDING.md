@@ -2,7 +2,7 @@
 
 本仓库包含当前模组源码与运行时资源。游戏本体、原生游戏 DLL/PCK、本机配置和临时探针不随源码分发。
 
-Windows 开发环境需要 .NET SDK（支持 net9.0）、已安装的《杀戮尖塔 2》，资源打包另需 Godot 4.5.1。BaseLib 3.4.8 与构建工具依赖由项目的 NuGet 配置恢复；游戏 DLL 和 Harmony 从自己的游戏安装目录读取。
+Windows 开发环境需要 .NET SDK（支持 net9.0）、已安装的《杀戮尖塔 2》，资源打包另需 Godot 4.5.1。NuGet 负责恢复 BaseLib 3.4.10 和构建工具依赖。游戏 DLL 和 Harmony 从本机游戏安装目录读取。
 
 在仓库根目录执行（把游戏路径换成自己的安装目录）：
 
@@ -17,4 +17,6 @@ $dotnet = (Get-Command dotnet).Source
 
 融合卡框、立绘边框、标题条、类型牌匾和稀有度 Shader 在运行时读取玩家游戏资源；源码和模组包不含这九项原版副本。独立融合预览须先加载合法安装的游戏 PCK。
 
-游玩请从 [v0.1.4 发布页](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) 下载 `ThermalVortex-v0.1.4.zip`。需要另行安装 [BaseLib 3.4.8（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) 或更新版及配套兼容助手。GitHub 自动生成的源码压缩包供开发使用。
+游玩请从 [v0.1.4 发布页](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) 下载 `ThermalVortex-v0.1.4.zip`。GitHub 自动生成的源码压缩包供开发使用。
+
+运行当前源码构建的模组需要另行安装 [BaseLib 3.4.10（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) 或更高版本，无需兼容助手。NuGet 恢复不会安装游戏前置。升级方法见[下载与安装](README.md#下载与安装)。

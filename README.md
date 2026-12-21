@@ -4,7 +4,7 @@
 
 模组包含 **126 张角色相关卡牌**，其中 **7 张为多人限定**。开局前可以自定义奖励候选池，决定这局冒险有机会获得哪些牌。
 
-**[下载武藤游戏 v0.1.4](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip)** · [下载 BaseLib 3.4.8（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
+**[下载武藤游戏 v0.1.4](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip)** · [下载 BaseLib 3.4.10（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
 
 ## v0.1.4 更新重点
 
@@ -23,14 +23,17 @@
 
 ## 下载与安装
 
-适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。本版单独提供模组。已有 **BaseLib 3.4.8 或更新版**及配套兼容助手的玩家只需下载武藤游戏。
+适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。武藤游戏与 BaseLib 分开下载。**BaseLib 3.4.10 及以上版本不再需要兼容助手（BaseLib Compatibility Helper）。**
 
 1. 退出游戏。在 Steam 库中右键《杀戮尖塔 2》，选择「管理 → 浏览本地文件」打开游戏根目录。
-2. **首次安装 BaseLib** 时，新建 `mods/BaseLib` 文件夹，将 [BaseLib 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) 中的 5 个文件全部解压到该文件夹。已有符合要求的版本时跳过此步。
-3. **安装武藤游戏** 时，将 [ThermalVortex-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) 里的 `ThermalVortex` 文件夹放入 `mods`。升级前先将旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份，保留原有 BaseLib。
-4. 确认文件路径为 `游戏根目录/mods/ThermalVortex/ThermalVortex.dll`。启动游戏，按提示启用模组，在角色选择界面选择「武藤游戏」。
+2. **从 BaseLib 3.4.8 或 3.4.9 升级**时，先将旧版 BaseLib 和配套的 `BaseLibCompatibilityHelper.dll`、`BaseLibCompatibilityHelper.json` 一起移到 `mods` 目录外备份。只覆盖同名文件会留下旧助手。
+3. **安装 BaseLib** 时，将 [BaseLib 3.4.10 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) 中的 `BaseLib.dll`、`BaseLib.json` 和 `BaseLib.pck` 解压到 `mods/BaseLib/`。已有 3.4.10 或更高版本时跳过此步。
+4. **安装武藤游戏** 时，将 [ThermalVortex-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) 里的 `ThermalVortex` 文件夹放入 `mods`。升级前先将旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份。
+5. 确认文件路径为 `游戏根目录/mods/ThermalVortex/ThermalVortex.dll`。启动游戏，按提示启用 BaseLib 和武藤游戏，在角色选择界面选择「武藤游戏」。
 
 联机参与者请使用相同的游戏、武藤游戏和 BaseLib 版本。
+
+> 当前源码构建的模组要求 BaseLib **3.4.10 或更高版本**。已发布的 v0.1.4 安装包仍声明最低版本为 3.4.8。若暂时保留 BaseLib 3.4.8 或 3.4.9，请保留该版本配套的兼容助手。
 
 ## 怪兽场
 

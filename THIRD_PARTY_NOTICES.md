@@ -2,11 +2,11 @@
 
 ## BaseLib
 
-本模组依赖 **Alchyr** 制作的 **BaseLib v3.4.8 或更新版**及其兼容助手，用于提供《杀戮尖塔 2》模组所需的通用功能。武藤游戏 v0.1.4 独立包不含这些依赖。
+当前源码依赖 **Alchyr** 制作的 **BaseLib v3.4.10 或更高版本**，用于提供《杀戮尖塔 2》模组所需的通用功能。自 v3.4.10 起，BaseLib 不再需要兼容助手（BaseLib Compatibility Helper）。武藤游戏 v0.1.4 独立包不含 BaseLib。
 
-- `mods/BaseLib/` 内包含 `BaseLib.dll`、`BaseLib.json`、`BaseLib.pck`、`BaseLibCompatibilityHelper.dll` 和 `BaseLibCompatibilityHelper.json`。
-- [下载 BaseLib v3.4.8 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.8/BaseLib.v3.4.8.zip) · [官方发布说明](https://github.com/Alchyr/BaseLib-StS2/releases/tag/v3.4.8)
-- BaseLib 采用 MIT 许可。[仓库内许可](licenses/LICENSE-BaseLib.txt) · [上游许可](https://github.com/Alchyr/BaseLib-StS2/blob/v3.4.8/LICENSE.txt)
+- BaseLib v3.4.10 的安装文件为 `BaseLib.dll`、`BaseLib.json` 和 `BaseLib.pck`。
+- [下载 BaseLib v3.4.10 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) · [官方发布说明](https://github.com/Alchyr/BaseLib-StS2/releases/tag/v3.4.10)
+- BaseLib 采用 MIT 许可。[仓库内许可](licenses/LICENSE-BaseLib.txt) · [上游许可](https://github.com/Alchyr/BaseLib-StS2/blob/v3.4.10/LICENSE.txt)
 
 ## 游戏与同人素材
 
