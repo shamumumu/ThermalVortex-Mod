@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
+using MegaCrit.Sts2.Core.Nodes.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.PauseMenu;
@@ -306,6 +307,8 @@ internal sealed class MonsterFieldUiState : IDisposable
     private const float MinimumScale = 0.68f;
     private const float FieldAnchorLeft = 80f;
     private const float FieldAnchorTop = 225f;
+    private const float PartyGap = 16f;
+    private const float TutorialRowClearance = 60f;
     private const float HoverBelowGap = 16f;
     private const int DefaultSceneLayerZIndex = -10;
     private const int DefaultCombatVfxLayerZIndex = -9;
@@ -349,6 +352,7 @@ internal sealed class MonsterFieldUiState : IDisposable
     private bool _stageActive;
     private int _lastSlotCount = -1;
     private Vector2 _lastViewportSize = Vector2.Zero;
+    private Rect2 _partyBounds;
     private FieldLayout _currentLayout;
     private bool _disposed;
     private bool _refreshPending;
@@ -361,6 +365,7 @@ internal sealed class MonsterFieldUiState : IDisposable
         _hand = ui.Hand;
         _screenContext = ActiveScreenContext.Instance;
         _player = player;
+        _partyBounds = GetPartyBounds();
         _pile = MonsterFieldService.GetPile(player);
         // The native battle scene and combat VFX use negative absolute Z values.
         // Reuse those layers so combat/global screen UI at Z=0 or higher always stays above the field.
@@ -805,6 +810,8 @@ internal sealed class MonsterFieldUiState : IDisposable
             return;
         }
 
+        var previousOrigin = PartyHudOrigin;
+        _partyBounds = GetPartyBounds();
         var becameVisible = UpdateRootVisibility("refresh_timer");
         if (!_root.Visible)
         {
@@ -812,7 +819,7 @@ internal sealed class MonsterFieldUiState : IDisposable
             return;
         }
 
-        if (becameVisible)
+        if (becameVisible || previousOrigin != PartyHudOrigin)
         {
             RequestRefresh(true);
             return;
@@ -1232,34 +1239,73 @@ internal sealed class MonsterFieldUiState : IDisposable
         }
     }
 
+    // The native list follows the relic belt. Use its resting position even
+    // while it slides out for a screen transition, and reserve only the rows
+    // it actually uses vertically (the VBox itself extends to the bottom).
+    private Rect2 GetPartyBounds()
+    {
+        var count = _player.RunState?.Players.Count ?? 1;
+        if (count <= 1)
+            return default;
+
+        var globalUi = NRun.Instance?.GlobalUi;
+        var party = globalUi?.MultiplayerPlayerContainer;
+        // During scene setup, reserve the native 389-wide column and 72-high hitboxes.
+        var fallback = new Rect2(12f, 138f, 389f, 72f * count);
+        if (!GodotObject.IsInstanceValid(party) || !party.IsInsideTree() || party.GetChildCount() == 0)
+            return fallback;
+
+        var size = new Vector2(party.Size.X, party.GetCombinedMinimumSize().Y);
+        for (var i = 0; i < party.GetChildCount(); i++)
+        {
+            if (party.GetChild(i) is NMultiplayerPlayerState { Hitbox: { } hitbox } row
+                && GodotObject.IsInstanceValid(hitbox))
+                size = size.Max(row.Position + hitbox.Position + hitbox.Size);
+        }
+
+        if (size.X <= 0f || size.Y <= 0f)
+            return fallback;
+        var origin = globalUi.RelicInventory?.GetBottomOfInventory() ?? party.Position;
+        var toCombat = _ui.GetGlobalTransformWithCanvas().AffineInverse() * globalUi.GetGlobalTransformWithCanvas();
+        return toCombat * new Rect2(origin, size);
+    }
+
+    internal float PartyBottom => _partyBounds.End.Y;
+    internal Vector2? PartyHudOrigin => _partyBounds.HasArea()
+        ? new Vector2(_partyBounds.End.X + PartyGap, Math.Max(138f, _partyBounds.Position.Y + 6f))
+        : null;
+    private float FieldLeft => PartyHudOrigin?.X ?? FieldAnchorLeft;
+    private float MinimumFieldTop => PartyHudOrigin?.Y + TutorialRowClearance ?? SafeTop;
+
     private void UpdatePosition(Vector2 viewportSize, Vector2 rootSize)
     {
+        var top = MinimumFieldTop;
         if (rootSize.X <= 0f || rootSize.Y <= 0f)
         {
-            _root.Position = new Vector2(FieldAnchorLeft, SafeTop);
+            _root.Position = new Vector2(FieldLeft, top);
             return;
         }
 
-        var safeBottom = Math.Max(SafeTop + rootSize.Y, viewportSize.Y - SafeBottomInset);
+        var safeBottom = Math.Max(top + rootSize.Y, viewportSize.Y - SafeBottomInset);
         var position = new Vector2(
-            FieldAnchorLeft,
-            Math.Clamp(FieldAnchorTop, SafeTop, Math.Max(SafeTop, safeBottom - rootSize.Y)));
+            FieldLeft,
+            Math.Clamp(FieldAnchorTop, top, Math.Max(top, safeBottom - rootSize.Y)));
 
         _root.Position = position;
         _root.Size = rootSize;
         _grid.Size = rootSize;
     }
 
-    private static FieldLayout CalculateLayout(int slotCount, Vector2 viewportSize)
+    private FieldLayout CalculateLayout(int slotCount, Vector2 viewportSize)
     {
         if (slotCount <= 0)
             return new FieldLayout(Vector2.Zero, Vector2.Zero, 1, BaseGap);
 
-        var availableWidth = Math.Max(1f, viewportSize.X - FieldAnchorLeft - SafeRightInset);
+        var availableWidth = Math.Max(1f, viewportSize.X - FieldLeft - SafeRightInset);
         var columns = GetColumnCount(slotCount, availableWidth, BaseSlotSize.X, BaseGap);
         var rows = 1 + (slotCount - 1) / columns;
         var baseHeight = rows * BaseSlotSize.Y + (rows - 1) * BaseGap;
-        var availableHeight = Math.Max(BaseSlotSize.Y, viewportSize.Y - SafeBottomInset - SafeTop);
+        var availableHeight = Math.Max(BaseSlotSize.Y, viewportSize.Y - SafeBottomInset - MinimumFieldTop);
         var heightScale = Math.Clamp(availableHeight / baseHeight, MinimumScale, 1f);
         var scale = Math.Min(heightScale, availableWidth / BaseSlotSize.X);
         var slotSize = new Vector2(

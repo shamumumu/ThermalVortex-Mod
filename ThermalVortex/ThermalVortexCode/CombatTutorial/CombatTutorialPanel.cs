@@ -18,6 +18,7 @@ internal sealed partial class CombatTutorialPanel : Control
     private NCombatUi _combatUi;
     private Button _entry;
     private Button _hint;
+    private HBoxContainer _buttons;
     private HBoxContainer _hintRow;
     private CombatTutorialScreen _screen;
     private TutorialChapter _hintChapter;
@@ -49,17 +50,17 @@ internal sealed partial class CombatTutorialPanel : Control
 
     public override void _Ready()
     {
-        var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
-        row.AddThemeConstantOverride("separation", 8);
-        AddChild(row);
+        _buttons = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        _buttons.AddThemeConstantOverride("separation", 8);
+        AddChild(_buttons);
         _entry = TutorialStyle.Button(TutorialText.Choose("教程", "Guide"));
         _entry.Pressed += () => Open(TutorialChapter.Monsters);
-        row.AddChild(_entry);
+        _buttons.AddChild(_entry);
 
         _hintRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         _hintRow.AddThemeConstantOverride("separation", 2);
         _hintRow.Hide();
-        row.AddChild(_hintRow);
+        _buttons.AddChild(_hintRow);
 
         _hint = TutorialStyle.Button(string.Empty);
         _hint.Pressed += () => Open(
@@ -71,6 +72,12 @@ internal sealed partial class CombatTutorialPanel : Control
         dismiss.Pressed += ClearHint;
         _hintRow.AddChild(dismiss);
         SetProcess(false);
+    }
+
+    internal void FitToWidth(float available)
+    {
+        var width = available > 0f && _hintRow.Visible ? _buttons.GetCombinedMinimumSize().X : 0f;
+        Scale = Vector2.One * (width > 0f && width > available ? available / width : 1f);
     }
 
     internal void UpdateCombat(

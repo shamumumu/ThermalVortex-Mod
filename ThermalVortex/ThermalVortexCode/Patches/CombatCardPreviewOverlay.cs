@@ -85,7 +85,11 @@ internal sealed partial class CombatCardPreviewOverlay : Control
         var canInteract = canPreview && !manager.PlayerActionsDisabled
             && _player.Creature?.CombatState?.CurrentSide == CombatSide.Player
             && !manager.IsPlayerReadyToEndTurn(_player);
-        _tutorial?.UpdateCombat(hand ?? [], _field.HasLiveMonsters, canPreview, canInteract, TutorialPosition);
+        var partyOrigin = _field.PartyHudOrigin;
+        _tutorial?.UpdateCombat(hand ?? [], _field.HasLiveMonsters, canPreview, canInteract,
+            partyOrigin ?? TutorialPosition);
+        if (canPreview)
+            _tutorial?.FitToWidth(partyOrigin is { } origin ? Size.X - origin.X - SideInset : 0f);
 
         SetSource(canPreview ? ResolveHover(hand) : null);
         RefreshPreview();
@@ -132,9 +136,12 @@ internal sealed partial class CombatCardPreviewOverlay : Control
         && !_field.IsSlotDragging && !_ui.Hand.IsInCardSelection
         && !CardInspectionHoverTips.IsDraggingOrTargeting();
 
-    internal Rect2 GetLeftRailBounds() => new(
-        SideInset, CardTop, Math.Max(0f, Math.Min(306f, Size.X * 0.24f)),
-        Math.Max(0f, Size.Y - BottomHudClearance - CardTop));
+    internal Rect2 GetLeftRailBounds()
+    {
+        var top = Math.Max(CardTop, _field.PartyBottom + LayoutGap);
+        return new Rect2(SideInset, top, Math.Max(0f, Math.Min(306f, Size.X * 0.24f)),
+            Math.Max(0f, Size.Y - BottomHudClearance - top));
+    }
 
     internal void InvalidateCard(CardModel card)
     {

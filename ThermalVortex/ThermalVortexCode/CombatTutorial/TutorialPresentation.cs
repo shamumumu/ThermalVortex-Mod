@@ -1,5 +1,8 @@
 using Godot;
+using MegaCrit.Sts2.addons.mega_text;
 using MegaCrit.Sts2.Core.Localization;
+using MegaCrit.Sts2.Core.Localization.Fonts;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 
 namespace ThermalVortex.ThermalVortexCode.CombatTutorial;
 
@@ -49,12 +52,14 @@ internal static class TutorialText
 
 internal static class TutorialStyle
 {
-    internal static readonly Color Window = new("171f2c");
-    internal static readonly Color Inset = new("111721");
-    internal static readonly Color Border = new("526071");
-    internal static readonly Color Accent = new("efc478");
+    internal static readonly Color Window = new("172531");
+    internal static readonly Color Inset = new("0e1924");
+    internal static readonly Color Border = new("405365");
+    internal static readonly Color Accent = new("f2c679");
     internal static readonly Color Bright = new("fff1d5");
     internal static readonly Color Text = new("e3eaf1");
+    internal static readonly Color Muted = new("b6c9d7");
+    internal static readonly Color Highlight = new("2b3d49");
 
     internal static Button Button(string text, ButtonGroup group = null)
     {
@@ -70,12 +75,37 @@ internal static class TutorialStyle
         result.AddThemeColorOverride("font_color", Text);
         result.AddThemeColorOverride("font_hover_color", Bright);
         result.AddThemeColorOverride("font_pressed_color", Accent);
-        result.AddThemeStyleboxOverride("normal", Surface(new Color("232e3c"), Border, 7, 12));
-        result.AddThemeStyleboxOverride("hover", Surface(new Color("2c384a"), Accent, 7, 12));
+        result.AddThemeColorOverride("font_hover_pressed_color", Accent);
+        result.AddThemeColorOverride("font_focus_color", Bright);
+        if (group is not null)
+        {
+            result.AddThemeStyleboxOverride("normal", TabSurface(Colors.Transparent, Border));
+            result.AddThemeStyleboxOverride("hover", TabSurface(Highlight, Muted));
+            var active = TabSurface(new Color("343637"), Accent);
+            result.AddThemeStyleboxOverride("pressed", active);
+            result.AddThemeStyleboxOverride("hover_pressed", active);
+            result.AddThemeStyleboxOverride("focus", Surface(Colors.Transparent, Accent, 4, 0));
+            return result;
+        }
+
+        UseGameFont(result);
+        result.AddThemeStyleboxOverride("normal", Surface(new Color("233443"), Border, 7, 12));
+        result.AddThemeStyleboxOverride("hover", Surface(Highlight, Accent, 7, 12));
         result.AddThemeStyleboxOverride("pressed", Surface(Inset, Accent, 7, 12));
         result.AddThemeStyleboxOverride("focus", Surface(Colors.Transparent, Accent, 7, 0));
         return result;
     }
+
+    private static StyleBoxFlat TabSurface(Color fill, Color rule)
+    {
+        var style = Surface(fill, rule, 4, 10);
+        style.SetBorderWidthAll(0);
+        style.BorderWidthBottom = 3;
+        return style;
+    }
+
+    internal static void UseGameFont(Control control, bool bold = false) =>
+        FontControlUtils.ApplyLocaleFontSubstitution(control, bold ? FontType.Bold : FontType.Regular, "font");
 
     internal static Label Label(string text, int fontSize, Color? tint = null)
     {
@@ -83,6 +113,15 @@ internal static class TutorialStyle
         result.AddThemeFontSizeOverride("font_size", fontSize);
         result.AddThemeColorOverride("font_color", tint ?? Text);
         return result;
+    }
+
+    internal static Label Inline(string text, int fontSize, Color tint)
+    {
+        var label = Label(text, fontSize, tint);
+        UseGameFont(label);
+        label.AutowrapMode = TextServer.AutowrapMode.Off;
+        label.VerticalAlignment = VerticalAlignment.Center;
+        return label;
     }
 
     internal static MarginContainer Margin(int horizontal, int vertical)

@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using ThermalVortex.ThermalVortexCode.CardInspection;
 using ThermalVortex.ThermalVortexCode.Cards;
+using ThermalVortex.ThermalVortexCode.Extensions;
 using ThermalVortex.ThermalVortexCode.Vfx;
 
 namespace ThermalVortex.ThermalVortexCode.CombatTutorial;
@@ -55,18 +56,34 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     public override void _Ready()
     {
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var panel = new PanelContainer();
-        panel.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Window, TutorialStyle.Border, 14, 0));
+        var panel = new PanelContainer
+        {
+            GrowHorizontal = GrowDirection.Both,
+            GrowVertical = GrowDirection.Both
+        };
+        var cover = TutorialStyle.Surface(TutorialStyle.Window, new Color("9d835c"), 14, 0);
+        cover.ShadowColor = new Color(0, 0, 0, 0.48f);
+        cover.ShadowSize = 18;
+        cover.ShadowOffset = new Vector2(0, 8);
+        panel.AddThemeStyleboxOverride("panel", cover);
         AddChild(panel);
-        panel.AnchorLeft = 0.14f;
-        panel.AnchorRight = 0.86f;
-        panel.AnchorTop = 0.11f;
-        panel.AnchorBottom = 0.89f;
+        panel.SetAnchorsPreset(LayoutPreset.Center);
+        void FitGuide()
+        {
+            var halfWidth = Mathf.Floor(Math.Min(640, Size.X * 0.46f));
+            var halfHeight = Mathf.Floor(Math.Min(460, Size.Y * 0.46f));
+            panel.OffsetLeft = -halfWidth;
+            panel.OffsetRight = halfWidth;
+            panel.OffsetTop = -halfHeight;
+            panel.OffsetBottom = halfHeight;
+        }
+        Resized += FitGuide;
+        FitGuide();
 
-        var margin = TutorialStyle.Margin(26, 20);
+        var margin = TutorialStyle.Margin(22, 18);
         panel.AddChild(margin);
         var content = new VBoxContainer();
-        content.AddThemeConstantOverride("separation", 16);
+        content.AddThemeConstantOverride("separation", 12);
         margin.AddChild(content);
         BuildHeader(content);
         BuildNavigation(content);
@@ -79,39 +96,55 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     private void BuildHeader(VBoxContainer content)
     {
         var header = new HBoxContainer();
+        header.AddThemeConstantOverride("separation", 12);
         content.AddChild(header);
-        var title = TutorialStyle.Label(TutorialText.Choose("千年积木手册", "Millennium Puzzle Guide"),
+        var puzzle = "relics/millennium_puzzle.png".ImagePath();
+        if (ResourceLoader.Exists(puzzle))
+            header.AddChild(CreateArt(ResourceLoader.Load<Texture2D>(puzzle), new Vector2(46, 46)));
+        var title = GuideText(TutorialText.Choose("千年积木手册", "Millennium Puzzle Guide"),
             30, TutorialStyle.Bright);
         title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        title.VerticalAlignment = VerticalAlignment.Center;
         header.AddChild(title);
         var close = TutorialStyle.Button(TutorialText.Choose("返回战斗", "Back to combat"));
+        close.SizeFlagsVertical = SizeFlags.ShrinkCenter;
         close.Pressed += () => _onClose();
         header.AddChild(close);
     }
 
     private void BuildNavigation(VBoxContainer content)
     {
-        var tabs = AddLessonFlow(content);
+        var tabs = new HBoxContainer();
+        tabs.AddThemeConstantOverride("separation", 5);
+        content.AddChild(tabs);
         var tabGroup = new ButtonGroup();
+        Button AddTab(string title)
+        {
+            var button = TutorialStyle.Button(title, tabGroup);
+            button.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            button.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            button.CustomMinimumSize = new Vector2(0, 46);
+            TutorialStyle.UseGameFont(button, bold: true);
+            tabs.AddChild(button);
+            return button;
+        }
+
         TutorialChapter[] chapters =
             [TutorialChapter.Monsters, TutorialChapter.Fusion, TutorialChapter.Millennium, TutorialChapter.CyberDragon];
         foreach (var chapter in chapters)
         {
-            var tab = TutorialStyle.Button(TutorialText.Title(chapter), tabGroup);
+            var tab = AddTab(TutorialText.Title(chapter));
             tab.Pressed += () => ShowChapter(chapter);
             _chapterTabs.Add(chapter, tab);
-            tabs.AddChild(tab);
         }
 
-        _glossaryTab = TutorialStyle.Button(TutorialText.Choose("关键词", "Glossary"), tabGroup);
+        _glossaryTab = AddTab(TutorialText.Choose("关键词", "Glossary"));
         _glossaryTab.Pressed += () => ShowGlossary();
-        tabs.AddChild(_glossaryTab);
     }
 
     private void BuildGuide(VBoxContainer content)
     {
         _guide = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        _guide.AddThemeConstantOverride("separation", 12);
         content.AddChild(_guide);
 
         (_chapterScroll, _chapterDetail) = AddScrollableDetail(_guide);
@@ -149,16 +182,60 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
         }
     }
 
-    private static VBoxContainer AddLessonSection(VBoxContainer parent, string chinese, string english)
+    private static Label GuideText(string text, int size = 19, Color? color = null, bool centered = false)
     {
-        var frame = new PanelContainer();
-        frame.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Window, TutorialStyle.Border, 8, 14));
-        parent.AddChild(frame);
+        var label = TutorialStyle.Label(text, size, color);
+        TutorialStyle.UseGameFont(label, bold: size >= 22);
+        label.AddThemeConstantOverride("line_spacing", size >= 22 ? 2 : 5);
+        if (centered)
+            label.HorizontalAlignment = HorizontalAlignment.Center;
+        return label;
+    }
+
+    private static VBoxContainer AddLessonSection(Container parent, string chinese, string english)
+    {
         var section = new VBoxContainer();
         section.AddThemeConstantOverride("separation", 10);
-        frame.AddChild(section);
-        section.AddChild(TutorialStyle.Label(TutorialText.Choose(chinese, english), 22, TutorialStyle.Bright));
+        parent.AddChild(section);
+        var heading = new HBoxContainer();
+        heading.AddThemeConstantOverride("separation", 10);
+        section.AddChild(heading);
+        heading.AddChild(new ColorRect
+        {
+            Color = TutorialStyle.Accent,
+            CustomMinimumSize = new Vector2(3, 19),
+            SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            MouseFilter = MouseFilterEnum.Ignore
+        });
+        var title = GuideText(TutorialText.Choose(chinese, english), 23, TutorialStyle.Bright);
+        title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        heading.AddChild(title);
         return section;
+    }
+
+    private static VBoxContainer AddLessonIntro(Container parent, string chinese, string english)
+    {
+        var intro = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        intro.AddThemeConstantOverride("separation", 8);
+        parent.AddChild(intro);
+        intro.AddChild(GuideText(TutorialText.Choose(chinese, english), 28, TutorialStyle.Accent));
+        return intro;
+    }
+
+    // Keep each comparison on one row or stack it in reading order. A flow
+    // would stretch its last item across a row on its own at intermediate widths.
+    private static BoxContainer AddComparison(Container parent, float minimumRowWidth, int gap = 16)
+    {
+        var row = new BoxContainer { Vertical = true };
+        row.AddThemeConstantOverride("separation", gap);
+        row.Resized += () =>
+        {
+            var stack = row.Size.X < minimumRowWidth;
+            if (row.Vertical != stack)
+                row.Vertical = stack;
+        };
+        parent.AddChild(row);
+        return row;
     }
 
     private static HFlowContainer AddLessonFlow(Container parent)
@@ -182,36 +259,27 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     {
         var magnet = ModelDb.Card<SectionPole>();
         var electrode = ModelDb.Card<InternalCombustion>();
-        _chapterDetail.AddChild(TutorialStyle.Label(TutorialText.Choose("什么是怪兽？", "What is a monster?"),
-            28, TutorialStyle.Bright));
-        _chapterDetail.AddChild(TutorialStyle.Label(TutorialText.Choose(
+        var intro = AddLessonIntro(_chapterDetail, "什么是怪兽？", "What is a monster?");
+        intro.AddChild(GuideText(TutorialText.Choose(
             "一张技能牌也可以是怪兽。看卡面上的「怪兽」和「生命」。召唤成功后，它会以自己的生命留在场上，占用一个怪兽位。你一开始有三个怪兽位。",
             "A Skill can also be a monster. Look for “Monster” and its HP on the card. When summoned, it stays on the field with its own HP and takes up a slot. You start with three monster slots."), 20));
 
-        var summonExample = new HFlowContainer();
-        summonExample.AddThemeConstantOverride("h_separation", 20);
-        summonExample.AddThemeConstantOverride("v_separation", 14);
-        _chapterDetail.AddChild(summonExample);
-
-        var cardPreview = new VBoxContainer();
-        summonExample.AddChild(cardPreview);
-        AddSampleCard(cardPreview, magnet, new Vector2(168, 224));
-        var cardLabels = TutorialStyle.Label(TutorialText.Choose(
-            "技能 · 怪兽 · 生命 2", "Skill · Monster · 2 HP"), 17, TutorialStyle.Accent);
-        cardLabels.HorizontalAlignment = HorizontalAlignment.Center;
-        cardPreview.AddChild(cardLabels);
-
-        var fieldExample = new VBoxContainer
+        var summonExample = AddComparison(_chapterDetail, 750, 26);
+        var cardPreview = new VBoxContainer
         {
-            CustomMinimumSize = new Vector2(350, 0),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(212, 0),
             SizeFlagsVertical = SizeFlags.ShrinkCenter
         };
-        fieldExample.AddThemeConstantOverride("separation", 10);
-        summonExample.AddChild(fieldExample);
-        fieldExample.AddChild(TutorialStyle.Label(TutorialText.Choose(
-            "召唤时，按牌面结算效果", "Play a monster to get its card effect"), 22, TutorialStyle.Bright));
-        fieldExample.AddChild(TutorialStyle.Label(TutorialText.Choose(
+        summonExample.AddChild(cardPreview);
+        AddSampleCard(cardPreview, magnet);
+        cardPreview.AddChild(GuideText(TutorialText.Choose(
+            "技能 · 怪兽 · 生命 2", "Skill · Monster · 2 HP"), 17, TutorialStyle.Accent, centered: true));
+
+        var fieldExample = AddLessonSection(summonExample,
+            "召唤时，按牌面结算效果", "Play a monster to get its card effect");
+        fieldExample.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        fieldExample.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        fieldExample.AddChild(GuideText(TutorialText.Choose(
             $"打出{magnet.Title}，获得 3 点格挡。它还能从手牌或抽牌堆带出{electrode.Title}。电圈上场时会攻击你选中的敌人。",
             $"Play {magnet.Title} to gain 3 Block. It can bring out {electrode.Title} from your hand or draw pile. The Electrode attacks the enemy you choose."), 19));
         var slots = new HBoxContainer();
@@ -222,35 +290,38 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
             highlighted: true));
         slots.AddChild(CreateMonsterSlot(null, TutorialText.Choose("空位", "Empty")));
 
-        var damageExample = new VBoxContainer();
-        damageExample.AddThemeConstantOverride("separation", 8);
-        _chapterDetail.AddChild(damageExample);
-        damageExample.AddChild(TutorialStyle.Label(TutorialText.Choose(
-            "留在场上，替你承受攻击", "Monsters can take hits for you"), 22, TutorialStyle.Bright));
-        damageExample.AddChild(TutorialStyle.Label(TutorialText.Instructions(TutorialChapter.Monsters), 19));
-        var flow = new PanelContainer();
-        flow.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Window, TutorialStyle.Border, 8, 12));
-        damageExample.AddChild(flow);
-        flow.AddChild(TutorialStyle.Label(TutorialText.Choose(
-            "敌人攻击 8 → 格挡吸收 3 → 右侧电圈承受 2 → 左侧磁圈承受 2 → 你失去 1 生命",
-            "Enemy attacks for 8 → Block absorbs 3 → Right monster takes 2 → Left monster takes 2 → You lose 1 HP"),
-            19, TutorialStyle.Accent));
+        var damageExample = AddLessonSection(_chapterDetail,
+            "留在场上，替你承受攻击", "Monsters can take hits for you");
+        damageExample.AddChild(GuideText(TutorialText.Instructions(TutorialChapter.Monsters)));
+        var flow = AddLessonFlow(AddCallout(damageExample));
+        flow.Alignment = FlowContainer.AlignmentMode.Center;
+        string[] hits =
+        [
+            TutorialText.Choose("敌人攻击 8", "Enemy attacks for 8"),
+            TutorialText.Choose("格挡吸收 3", "Block absorbs 3"),
+            TutorialText.Choose("右侧电圈承受 2", "Right monster takes 2"),
+            TutorialText.Choose("左侧磁圈承受 2", "Left monster takes 2"),
+            TutorialText.Choose("你失去 1 生命", "You lose 1 HP")
+        ];
+        for (var i = 0; i < hits.Length; ++i)
+            flow.AddChild(TutorialStyle.Inline((i == 0 ? "" : "→  ") + hits[i], 18,
+                i == hits.Length - 1 ? TutorialStyle.Accent : TutorialStyle.Text));
 
-        _chapterDetail.AddChild(TutorialStyle.Label(TutorialText.Choose(
-            "需要时，用场上的怪兽融合", "Use monsters on your field to Fusion Summon"), 22, TutorialStyle.Bright));
-        _chapterDetail.AddChild(TutorialStyle.Label(TutorialText.Choose(
+        var fusionExample = AddLessonSection(_chapterDetail,
+            "需要时，用场上的怪兽融合", "Use monsters on your field to Fusion Summon");
+        fusionExample.AddChild(GuideText(TutorialText.Choose(
             "打出「融合」，就能用这两只怪兽召唤导爆。被用掉的怪兽叫作融合素材。素材离开场地，导爆上场，也能替你承伤。",
             "Play Fusion to use these two monsters to summon Detonation. The two monsters are its Fusion Materials. They leave the field, and Detonation enters and can take hits for you."), 19));
         var fusion = TutorialStyle.Button(TutorialText.Choose("看两只怪兽怎么融合", "See how to fuse two monsters"));
-        fusion.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
+        fusion.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         fusion.Pressed += () =>
         {
             ShowChapter(TutorialChapter.Fusion);
             _chapterTabs[TutorialChapter.Fusion].GrabFocus();
         };
-        _chapterDetail.AddChild(fusion);
+        fusionExample.AddChild(fusion);
         var readingCards = AddLessonSection(_chapterDetail, "查看卡牌", "Reading cards");
-        readingCards.AddChild(TutorialStyle.Label(TutorialText.Instructions(TutorialChapter.Cards), 19));
+        readingCards.AddChild(GuideText(TutorialText.Instructions(TutorialChapter.Cards)));
         AddLessonKeyword(readingCards, "THERMALVORTEX-MONSTER", "查关键词 · 怪兽", "Glossary · Monster");
         return damageExample;
     }
@@ -266,7 +337,7 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     private static PanelContainer CreateMonsterSlot(CardModel card, string caption, bool highlighted = false)
     {
         var frame = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        var style = TutorialStyle.Surface(TutorialStyle.Window,
+        var style = TutorialStyle.Surface(highlighted ? TutorialStyle.Highlight : TutorialStyle.Window,
             highlighted ? TutorialStyle.Accent : TutorialStyle.Border, 8, 8);
         if (highlighted)
             style.SetBorderWidthAll(2);
@@ -276,14 +347,12 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
         frame.AddChild(content);
         if (card is not null)
         {
-            content.AddChild(CreateLessonPortrait(card, new Vector2(0, 108)));
-            var nameLabel = TutorialStyle.Label(card.Title, 16, TutorialStyle.Bright);
-            nameLabel.HorizontalAlignment = HorizontalAlignment.Center;
-            content.AddChild(nameLabel);
+            content.AddChild(CreateLessonPortrait(card, new Vector2(0, 124)));
+            content.AddChild(GuideText(card.Title, 18, TutorialStyle.Bright, centered: true));
         }
-        var captionLabel = TutorialStyle.Label(caption, 16, highlighted ? TutorialStyle.Accent : TutorialStyle.Text);
+        var captionLabel = TutorialStyle.Inline(caption, 17,
+            highlighted ? TutorialStyle.Accent : TutorialStyle.Muted);
         captionLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        captionLabel.VerticalAlignment = VerticalAlignment.Center;
         captionLabel.SizeFlagsVertical = SizeFlags.ExpandFill;
         content.AddChild(captionLabel);
         return frame;
@@ -292,22 +361,34 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     private static TextureRect CreateLessonPortrait(CardModel card, Vector2 minimumSize)
     {
         var path = FusionMaterialVisualSnapshot.CapturePortraitPath(card);
-        return new TextureRect
-        {
-            Texture = path is null ? card.Portrait : ResourceLoader.Load<Texture2D>(path) ?? card.Portrait,
-            CustomMinimumSize = minimumSize,
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            MouseFilter = MouseFilterEnum.Ignore
-        };
+        return CreateArt(path is null ? card.Portrait : ResourceLoader.Load<Texture2D>(path) ?? card.Portrait,
+            minimumSize);
     }
 
-    private static void AddSampleCard(Control parent, CardModel sample, Vector2? previewSize = null)
+    private static TextureRect CreateArt(Texture2D texture, Vector2 size) => new()
     {
-        var size = previewSize ?? new Vector2(215, 300);
+        Texture = texture,
+        CustomMinimumSize = size,
+        ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+        StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+        MouseFilter = MouseFilterEnum.Ignore
+    };
+
+    private static PanelContainer AddCallout(Container parent)
+    {
+        var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        panel.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Window, TutorialStyle.Border, 8, 16));
+        parent.AddChild(panel);
+        return panel;
+    }
+
+    private static void AddSampleCard(Control parent, CardModel sample)
+    {
+        var size = new Vector2(184, 258);
         var stage = new Control
         {
-            CustomMinimumSize = size + new Vector2(30, 30),
+            CustomMinimumSize = size + new Vector2(16, 16),
+            SizeFlagsVertical = SizeFlags.ExpandFill,
             MouseFilter = MouseFilterEnum.Ignore
         };
         parent.AddChild(stage);
@@ -316,7 +397,10 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
         {
             card = NCard.Create(sample.ToMutable(), ModelVisibility.Visible);
             if (card is null)
+            {
+                stage.QueueFree();
                 return;
+            }
 
             card.SetMeta(CardInspectionRegistry.DisplayOnlyCardMeta, true);
             card.MouseFilter = MouseFilterEnum.Ignore;
@@ -328,8 +412,12 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
             card.CardHighlight?.AnimHideInstantly();
             card.KillRarityGlow();
 
+            // GetCurrentSize includes any scale retained by the pooled card.
+            card.Scale = Vector2.One;
             var nativeSize = card.GetCurrentSize();
-            var scale = Math.Min(size.X / Math.Max(1, nativeSize.X), size.Y / Math.Max(1, nativeSize.Y));
+            if (nativeSize.X <= 1 || nativeSize.Y <= 1)
+                nativeSize = NCard.defaultSize;
+            var scale = Math.Min(size.X / nativeSize.X, size.Y / nativeSize.Y);
             card.Scale = Vector2.One * scale;
             stage.Resized += () => card.Position = stage.Size * 0.5f;
             card.Position = stage.Size * 0.5f;
@@ -348,52 +436,79 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
         _glossary = new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         _glossary.AddThemeConstantOverride("separation", 12);
         content.AddChild(_glossary);
+        var searchRow = new HBoxContainer();
+        searchRow.AddThemeConstantOverride("separation", 12);
+        _glossary.AddChild(searchRow);
+        _returnToLesson = TutorialStyle.Button(TutorialText.Choose("返回原页", "Back to lesson"));
+        _returnToLesson.Pressed += ReturnToLesson;
+        searchRow.AddChild(_returnToLesson);
         _search = new LineEdit
         {
             PlaceholderText = TutorialText.Choose("搜索术语或解释", "Search terms or definitions"),
             ClearButtonEnabled = true,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
             CustomMinimumSize = new Vector2(0, 43)
         };
-        _glossary.AddChild(_search);
+        TutorialStyle.UseGameFont(_search);
+        _search.AddThemeFontSizeOverride("font_size", 19);
+        _search.AddThemeColorOverride("font_color", TutorialStyle.Text);
+        _search.AddThemeColorOverride("font_placeholder_color", TutorialStyle.Muted);
+        _search.AddThemeStyleboxOverride("normal", TutorialStyle.Surface(TutorialStyle.Inset, TutorialStyle.Border, 7, 12));
+        _search.AddThemeStyleboxOverride("focus", TutorialStyle.Surface(Colors.Transparent, TutorialStyle.Accent, 7, 0));
+        searchRow.AddChild(_search);
 
         var categoryRow = AddLessonFlow(_glossary);
         var categoryGroup = new ButtonGroup();
         foreach (var category in Enum.GetValues<GlossaryCategory>())
         {
             var tab = TutorialStyle.Button(CombatGlossary.CategoryTitle(category), categoryGroup);
-            tab.AddThemeFontSizeOverride("font_size", 16);
+            tab.AddThemeFontSizeOverride("font_size", 17);
+            TutorialStyle.UseGameFont(tab);
             tab.Pressed += () => SetGlossaryCategory(category);
             _categoryTabs.Add(category, tab);
             categoryRow.AddChild(tab);
         }
-        _categoryTabs[GlossaryCategory.All].SetPressedNoSignal(true);
+        _categoryTabs[GlossaryCategory.All].ButtonPressed = true;
 
         var columns = new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         columns.AddThemeConstantOverride("separation", 14);
         _glossary.AddChild(columns);
         _termList = new ItemList
         {
-            CustomMinimumSize = new Vector2(226, 0),
+            CustomMinimumSize = new Vector2(216, 0),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsStretchRatio = 0.30f,
             SizeFlagsVertical = SizeFlags.ExpandFill
         };
-        _termList.AddThemeFontSizeOverride("font_size", 20);
-        _termList.AddThemeConstantOverride("v_separation", 7);
+        TutorialStyle.UseGameFont(_termList);
+        _termList.AddThemeFontSizeOverride("font_size", 19);
+        _termList.AddThemeConstantOverride("v_separation", 10);
+        _termList.AddThemeColorOverride("font_color", TutorialStyle.Text);
+        _termList.AddThemeColorOverride("font_selected_color", TutorialStyle.Accent);
+        _termList.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Inset, TutorialStyle.Border, 8, 14));
+        _termList.AddThemeStyleboxOverride("focus", TutorialStyle.Surface(Colors.Transparent, TutorialStyle.Accent, 8, 0));
+        var selection = TutorialStyle.Surface(TutorialStyle.Highlight, TutorialStyle.Border, 4, 0);
+        _termList.AddThemeStyleboxOverride("selected", selection);
+        _termList.AddThemeStyleboxOverride("selected_focus", selection);
         columns.AddChild(_termList);
 
-        var termPane = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var termPane = new VBoxContainer
+        {
+            SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsStretchRatio = 0.70f
+        };
         columns.AddChild(termPane);
         (_termScroll, var termDetail) = AddScrollableDetail(termPane);
-        _termTitle = TutorialStyle.Label(string.Empty, 28, TutorialStyle.Accent);
-        _termDescription = TutorialStyle.Label(string.Empty, 21);
-        _termExample = TutorialStyle.Label(string.Empty, 18);
+        _termTitle = GuideText(string.Empty, 28, TutorialStyle.Accent);
+        _termDescription = GuideText(string.Empty, 21);
+        _termExample = GuideText(string.Empty, 18, TutorialStyle.Muted);
+        var example = TutorialStyle.Surface(TutorialStyle.Window, TutorialStyle.Accent, 5, 16);
+        example.SetBorderWidthAll(0);
+        example.BorderWidthLeft = 3;
+        _termExample.AddThemeStyleboxOverride("normal", example);
         termDetail.AddChild(_termTitle);
         termDetail.AddChild(_termDescription);
         termDetail.AddChild(_termExample);
-
-        _returnToLesson = TutorialStyle.Button(TutorialText.Choose("返回原页", "Back to lesson"));
-        _returnToLesson.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-        _returnToLesson.Pressed += ReturnToLesson;
-        _glossary.AddChild(_returnToLesson);
 
         _search.TextChanged += FilterTerms;
         _termList.ItemSelected += index => SelectTerm((int)index);
@@ -403,7 +518,7 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     private void SetGlossaryCategory(GlossaryCategory category)
     {
         _glossaryCategory = category;
-        _categoryTabs[category].SetPressedNoSignal(true);
+        _categoryTabs[category].ButtonPressed = true;
         FilterTerms(_search.Text);
     }
 
@@ -429,7 +544,7 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
         _termScroll.ScrollVertical = 0;
         if (index < 0 || index >= _filtered.Length)
         {
-            _termTitle.Text = string.Empty;
+            _termTitle.Hide();
             _termDescription.Text = TutorialText.Choose("找不到匹配的关键词。", "No matching terms.");
             _termExample.Hide();
             return;
@@ -439,6 +554,7 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
         _selectedTermId = entry.Id;
         _termList.Select(index);
         _termList.EnsureCurrentIsVisible();
+        _termTitle.Show();
         _termTitle.Text = entry.Title;
         _termDescription.Text = entry.Description;
         _termExample.Text = entry.Example ?? string.Empty;
@@ -447,17 +563,23 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
 
     private void ShowGuide()
     {
-        _chapterTabs[_activeChapter].SetPressedNoSignal(true);
+        _chapterTabs[_activeChapter].ButtonPressed = true;
         _glossary.Hide();
         _guide.Show();
     }
 
     private void ShowGlossary(string selected = null, Button source = null)
     {
+        if (_glossary.Visible && selected is null)
+        {
+            _search.GrabFocus();
+            return;
+        }
+
         _entries ??= CombatGlossary.Read();
         _keywordSource = source;
         _returnToLesson.Visible = source is not null;
-        _glossaryTab.SetPressedNoSignal(true);
+        _glossaryTab.ButtonPressed = true;
         _guide.Hide();
         _glossary.Show();
         if (selected is not null)
@@ -487,13 +609,21 @@ internal sealed partial class CombatTutorialScreen : Control, IScreenContext
     private static (ScrollContainer Scroll, VBoxContainer Content) AddScrollableDetail(VBoxContainer parent)
     {
         var frame = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
-        frame.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Inset, TutorialStyle.Border, 10, 18));
+        frame.AddThemeStyleboxOverride("panel", TutorialStyle.Surface(TutorialStyle.Inset, TutorialStyle.Border, 10, 22));
         parent.AddChild(frame);
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var scroll = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            VerticalScrollMode = ScrollContainer.ScrollMode.Reserve
+        };
         frame.AddChild(scroll);
+        var padding = TutorialStyle.Margin(0, 6);
+        padding.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        padding.AddThemeConstantOverride("margin_right", 12);
+        scroll.AddChild(padding);
         var content = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        content.AddThemeConstantOverride("separation", 13);
-        scroll.AddChild(content);
+        content.AddThemeConstantOverride("separation", 22);
+        padding.AddChild(content);
         return (scroll, content);
     }
 
