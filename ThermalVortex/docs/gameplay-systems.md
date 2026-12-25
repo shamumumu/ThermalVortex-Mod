@@ -197,7 +197,7 @@ Genesis使用240分共同预算，65–85个自选主牌与9个自选额外牌�
 | 遗物 | 当前效果与取得路径 | 来源 |
 |---|---|---|
 | 未完成的千年积木 ThermalVortexCore | 起始遗物，管理额外牌组、召唤、战斗统计与奖励池状态。自己的回合开始时，若手牌中没有融合，先从抽牌堆或弃牌堆取1张融合加入手牌，抽牌堆优先。随后进行常规抽牌。建筑师结尾不再提供或自动执行升级 | [ThermalVortexCore.cs](../ThermalVortexCode/Relics/ThermalVortexCore.cs) |
-| 千年积木 AncientThermalVortexCore | Ancient稀有度，继承核心全部状态。回手改在融合打出后结算，将原本会进入弃牌堆的同一张融合移入手牌 | [AncientThermalVortexCore.cs](../ThermalVortexCode/Relics/AncientThermalVortexCore.cs) |
+| 千年积木 AncientThermalVortexCore | Ancient稀有度，继承核心全部状态，保留回合开始时取回融合的效果。打出融合后，还会将原本会进入弃牌堆的同一张融合移入手牌 | [AncientThermalVortexCore.cs](../ThermalVortexCode/Relics/AncientThermalVortexCore.cs) |
 | 叠层线圈 LayeredCoil | 罕见。每回合首次由效果召唤怪兽时抽1张。自动打出、额外召唤及直接特殊召唤均可记作效果召唤，按实际召唤者及其回合计次。 | [叠层线圈](../ThermalVortexCode/Relics/LayeredCoil.cs)、[召唤记录](../ThermalVortexCode/MonsterField/MonsterSummonEffects.cs) |
 | 耀圣舞台 RadiantStage | 罕见。怪兽进入中央怪兽位时额外结算1次效果。共享场按实际控制者重演。 | [怪兽场遗物](../ThermalVortexCode/Relics/MonsterFieldRelics.cs) |
 | 女神的裙摆 GoddessSkirt | 商店。融合怪兽按素材数计算效果时，X增加1。实际支付数量、素材身份和召唤条件不变。 | [怪兽场遗物](../ThermalVortexCode/Relics/MonsterFieldRelics.cs) |
@@ -208,7 +208,7 @@ Genesis使用240分共同预算，65–85个自选主牌与9个自选额外牌�
 | 王来背负 TheKingBearsIt | 稀有。消耗堆里的每张怪兽分别贡献1点随机力量、敏捷或荆棘。实体离开该消耗堆时撤销对应贡献。 | [消耗相关遗物](../ThermalVortexCode/Relics/ExhaustRelics.cs) |
 | 古老牙齿 ArchaicTooth | 欧洛巴斯的原生先古选项。对武藤游戏，永久牌组没有电磁圈且有可移除的α号电圈、α号磁圈各至少1张时提供合成；每种选升级最高的1张，平级按永久牌组顺序。取得时复查条件，各移除1张素材后加入1张电磁圈；条件失效不移除素材、不生成结果。每张已升级素材贡献1级，合成基础等级为0／1／2级、基础费用为3／2／1；原生入牌效果继续正常结算，可能继续改变结果。选项预览两类素材及按素材贡献等级生成的电磁圈，并沿用原生先古选项结束流程 | [Patches/ArchaicToothCompatibilityPatch.cs](../ThermalVortexCode/Patches/ArchaicToothCompatibilityPatch.cs)、[取得流程](../ThermalVortexCode/Patches/ArchaicToothCompatibilityPatch.cs)、[预览](../ThermalVortexCode/Patches/ArchaicToothCompatibilityPatch.cs) |
 
-两版积木都识别来自永久牌组的融合和战斗中生成或复制的融合，均遵循手牌上限。未完成的积木使回合开始的常规抽牌跳过所有融合，包括重洗弃牌堆后遇到的融合。没有其他可抽到的牌时结束这次抽牌。升级积木使用原生出牌落点，复诵全部结算后只移动一次，消耗和移出战斗按原生规则结算。已经打出后取消素材选择时仍会回手。 [未完成的千年积木](../ThermalVortexCode/Relics/ThermalVortexCore.cs) · [千年积木](../ThermalVortexCode/Relics/AncientThermalVortexCore.cs)
+两版积木都识别来自永久牌组的融合和战斗中生成或复制的融合，均遵循手牌上限。两版积木都会使回合开始的常规抽牌跳过所有融合，包括重洗弃牌堆后遇到的融合。没有其他可抽到的牌时结束这次抽牌。升级积木使用原生出牌落点，复诵全部结算后只移动一次，消耗和移出战斗按原生规则结算。已经打出后取消素材选择时仍会回手。 [未完成的千年积木](../ThermalVortexCode/Relics/ThermalVortexCore.cs) · [千年积木](../ThermalVortexCode/Relics/AncientThermalVortexCore.cs)
 
 建筑师结尾只保留四组定稿对话及每句一个原生推进按钮。“完成千年积木”“合成电磁圈”的结尾入口与专用奖励回调已移除：首句和后续刷新均不追加奖励选项，推进对白也不会自动升级或替换遗物、移除素材牌或发放电磁圈。电磁圈卡牌定义、数值和普通奖励排除规则保留。DustyTome对本角色把AncientCard指定为PrimalGodFara的逻辑保留。来源：[Patches/ThermalVortexAncientOptionsPatch.cs](../ThermalVortexCode/Patches/ThermalVortexAncientOptionsPatch.cs)、[Cards/ElectromagneticCircle.cs](../ThermalVortexCode/Cards/ElectromagneticCircle.cs)。
 
@@ -255,7 +255,7 @@ Genesis使用240分共同预算，65–85个自选主牌与9个自选额外牌�
 
 选择卡牌的来源位置标签（手牌、抽牌堆、弃牌堆等）挂在对应卡牌的卡面节点 `NCard.Body` 下，使用相对 `ZIndex=0`，随卡面一起隐藏、淡出、缩放，并受同一详情遮罩与相关卡说明遮挡。位置按实际 `%Frame` 卡框的四角换算到卡面局部坐标，贴卡框底边居中；不把零尺寸、中心原点的 `Body` 当作卡片左上角。标签在卡牌离开场景树时隐藏，重新进入网格后按当前选择界面刷新，避免池化复用到其他界面时残留旧位置。来源：[Patches/CardSelectionLocationBadgePatch.cs](../ThermalVortexCode/Patches/CardSelectionLocationBadgePatch.cs)。
 
-顶部额外牌组入口区分永久拥有与本战斗剩余，顶部悬浮仍显示本场剩余/拥有总数；奖励池入口展示主/额外目录。额外牌组查看界面逐张展示永久拥有的实体，升级牌沿用原生绿色名称与“+”标记，不在卡牌效果末尾显示同类剩余/拥有数量。每张卡牌下方原生位置标签改为“已使用”或“未使用”，仅此查看界面使用该标签；手牌、抽牌堆、弃牌堆、奖励池及其他选牌界面保持各自显示。战斗中按该实体是否仍可从本场额外牌组取用判断：提取或消耗后显示“已使用”，返还并恢复可取用后显示“未使用”；战斗外全部显示“未使用”。它们复用原生牌堆浏览界面及临时代理，关闭时恢复状态；虚拟牌组按钮没有原生主牌组快捷键。悬浮卡组使用网格，额外怪兽小图保持专用色，升级和附魔显示读对应条目。遗物悬浮在打开牌堆时有退场清理，避免旧浮层遮挡。 来源：[Patches/ExtraDeckTopBarPatch.cs](../ThermalVortexCode/Patches/ExtraDeckTopBarPatch.cs)、[Patches/ExtraDeckHoverTipGridPatch.cs](../ThermalVortexCode/Patches/ExtraDeckHoverTipGridPatch.cs)、[Patches/ExtraDeckTinyCardColorPatch.cs](../ThermalVortexCode/Patches/ExtraDeckTinyCardColorPatch.cs)、[Patches/RelicHoverCardPileFadePatch.cs](../ThermalVortexCode/Patches/RelicHoverCardPileFadePatch.cs)。
+有核心时，顶部额外牌组入口和悬浮显示本场剩余数/本场总数，战斗外显示永久拥有数；奖励池入口展示主/额外目录。额外牌组查看界面逐张展示永久拥有的实体。挚爱永恒赠入本场额外牌组的怪兽也逐张列出，计入本场总数，不写入永久牌组。没有核心的角色收到赠牌后，顶部只显示本场剩余数。升级牌沿用原生绿色名称与“+”标记，不在卡牌效果末尾显示同类剩余/拥有数量。每张卡牌下方原生位置标签改为“已使用”或“未使用”，仅此查看界面使用该标签；手牌、抽牌堆、弃牌堆、奖励池及其他选牌界面保持各自显示。战斗中按该实体是否仍可从本场额外牌组取用判断：提取或消耗后显示“已使用”，返还并恢复可取用后显示“未使用”；战斗外全部显示“未使用”。它们复用原生牌堆浏览界面及临时代理，关闭时恢复状态；虚拟牌组按钮没有原生主牌组快捷键。悬浮卡组使用网格，额外怪兽小图保持专用色，升级和附魔显示读对应条目。遗物悬浮在打开牌堆时有退场清理，避免旧浮层遮挡。 来源：[Patches/ExtraDeckTopBarPatch.cs](../ThermalVortexCode/Patches/ExtraDeckTopBarPatch.cs)、[Patches/ExtraDeckHoverTipGridPatch.cs](../ThermalVortexCode/Patches/ExtraDeckHoverTipGridPatch.cs)、[Patches/ExtraDeckTinyCardColorPatch.cs](../ThermalVortexCode/Patches/ExtraDeckTinyCardColorPatch.cs)、[Patches/RelicHoverCardPileFadePatch.cs](../ThermalVortexCode/Patches/RelicHoverCardPileFadePatch.cs)。
 
 额外牌组原生附魔使用带版本标记的稳定JSON保存模型名称、数量及完整属性；无附魔旧条目继续兼容，未知ID跳过、异常升级按0，有效条目全部读入。每个附魔字段先完整解析；无法确认身份的旧网络编号附魔或损坏的附魔数据会明确阻止读取和保存，含附魔条目也不能被静默跳过或截断。保留原存档，不能按当前编号猜测恢复。吞噬成长仍只属于本场战斗，不写入永久附魔字段。
 

@@ -10,7 +10,6 @@ public class AncientThermalVortexCore : ThermalVortexCore
     public override RelicRarity Rarity => RelicRarity.Ancient;
     protected override string RelicIconFileName => "millennium_puzzle.png";
     protected override string RelicIconOutlineFileName => "millennium_puzzle_outline.png";
-    internal override bool HandlesFusionInOpeningDraw => false;
 
     public override CardLocation ModifyCardPlayResultLocation(
         CardModel card,

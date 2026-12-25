@@ -18,6 +18,7 @@ public class ThermalVortex : PlaceholderCharacterModel
 #pragma warning restore STS001
 {
     public const string CharacterId = "ThermalVortex";
+    private const string CharacterSelectScene = MainFile.ResPath + "/scenes/screens/char_select/char_select_bg_yugi.tscn";
     private const float BattleVisualScale = 0.6f;
 
     public static readonly Color Color = new("7b2cbf");
@@ -71,6 +72,11 @@ public class ThermalVortex : PlaceholderCharacterModel
         }
     }
     public override string CustomIconTexturePath => "character_icon_char_name.png".CharacterUiPath();
+
+    // The load lobby instantiates this scene directly. Older resource packs lack it.
+    public override string CustomCharacterSelectBg =>
+        ResourceLoader.Exists(CharacterSelectScene) ? CharacterSelectScene : base.CustomCharacterSelectBg;
+
     public override string CustomCharacterSelectIconPath => "char_select_char_name.png".CharacterUiPath();
     public override string CustomCharacterSelectLockedIconPath => "char_select_char_name_locked.png".CharacterUiPath();
     public override string CustomMapMarkerPath => "map_marker_char_name.png".CharacterUiPath();

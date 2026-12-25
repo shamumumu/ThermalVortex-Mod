@@ -65,16 +65,24 @@ internal static class ExtraDeckRestSiteClonePatch
     }
 }
 
-[HarmonyPatch(typeof(NRestSiteButton), "Reload")]
+[HarmonyPatch]
 internal static class ExtraDeckPrayIconPatch
 {
+    [HarmonyTargetMethods]
+    private static IEnumerable<System.Reflection.MethodBase> TargetMethods() =>
+    [
+        AccessTools.Method(typeof(NRestSiteButton), "Reload"),
+        AccessTools.Method(typeof(NRestSiteCharacter), "RefreshThoughtBubbleVfx"),
+        AccessTools.Method(typeof(NRestSiteCharacter), nameof(NRestSiteCharacter.ShowSelectedRestSiteOption))
+    ];
+
     [HarmonyTranspiler]
     private static IEnumerable<CodeInstruction> ResolveOptionIcon(IEnumerable<CodeInstruction> instructions)
     {
         var nativeGetter = AccessTools.PropertyGetter(typeof(RestSiteOption), nameof(RestSiteOption.Icon));
         var resolver = AccessTools.Method(typeof(ExtraDeckPrayIconPatch), nameof(GetOptionIcon));
 
-        // Resolve the texture at the button call site so the native getter can still be inlined.
+        // Patch each UI call site because the non-virtual Icon getter can be inlined.
         foreach (var instruction in instructions)
         {
             if (instruction.Calls(nativeGetter))
@@ -87,9 +95,14 @@ internal static class ExtraDeckPrayIconPatch
         }
     }
 
-    private static Texture2D GetOptionIcon(RestSiteOption option) => option is ExtraDeckPrayOption
-        ? PreloadManager.Cache.GetTexture2D(ExtraDeckPrayOption.TexturePath)
-        : option.Icon;
+    private static Texture2D GetOptionIcon(RestSiteOption option)
+    {
+        if (option is not ExtraDeckPrayOption)
+            return option.Icon;
+
+        // A null texture makes the next bubble update throw after the choice was sent to peers.
+        return PreloadManager.Cache.GetTexture2D(ExtraDeckPrayOption.TexturePath) ?? new PlaceholderTexture2D();
+    }
 }
 
 internal sealed class ExtraDeckPrayOption(Player owner) : RestSiteOption(owner)

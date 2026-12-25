@@ -450,14 +450,15 @@ internal static class ExtraDeckTopBarUi
         }
         else
         {
-            var descriptionKey = core.OwnedExtraDeckCardCount == 0
+            var total = core.DisplayExtraDeckTotal;
+            var descriptionKey = total == 0
                 ? "THERMALVORTEX_CARDPILE_EXTRA_DECK.empty"
                 : core.IsCombatExtraDeckPreparedForDisplay
                     ? "THERMALVORTEX_CARDPILE_EXTRA_DECK.combatDescription"
                     : "THERMALVORTEX_CARDPILE_EXTRA_DECK.description";
             description = new LocString("static_hover_tips", descriptionKey);
             description.Add("Remaining", (decimal)core.DisplayRemainingExtraDeckCardCount);
-            description.Add("Owned", (decimal)core.OwnedExtraDeckCardCount);
+            description.Add("Owned", (decimal)total);
         }
 
         var hoverTipSet = NHoverTipSet.CreateAndShow(
@@ -529,7 +530,7 @@ internal static class ExtraDeckTopBarUi
     internal static bool TryGetExtraDeckUsage(Node node, CardModel card, out bool used)
     {
         used = false;
-        if (card is not XyzMonsterCard { IsCanonical: false, ExtraDeckViewOwnedEntryIndex: >= 0 } extraCard)
+        if (card is not XyzMonsterCard { IsCanonical: false } extraCard)
             return false;
 
         for (var current = node; current is not null; current = current.GetParent())
@@ -541,14 +542,12 @@ internal static class ExtraDeckTopBarUi
             // appear in inspection and selection UIs outside this virtual pile.
             if (!VirtualPileScreens.TryGetValue(screen, out var state)
                 || state.Kind != VirtualPileKind.ExtraDeck
-                || state.Core is not { } core
-                || extraCard.ExtraDeckViewOwnedEntryIndex >= core.OwnedExtraDeckCardCount)
+                || state.Core is not { } core)
             {
                 return false;
             }
 
-            used = !core.IsOwnedExtraDeckEntryAvailableForDisplay(extraCard.ExtraDeckViewOwnedEntryIndex);
-            return true;
+            return core.TryGetExtraDeckViewUsage(extraCard, out used);
         }
 
         return false;
@@ -607,8 +606,7 @@ internal static class ExtraDeckTopBarUi
 
         if (kind == VirtualPileKind.ExtraDeck)
         {
-            var cards = core.IsGiftCombatExtraDeck ? core.RemainingExtraDeckPreviewCards : core.OwnedExtraDeckViewCards;
-            foreach (var card in cards)
+            foreach (var card in core.ExtraDeckViewCards)
                 pile.AddInternal(card, pile.Cards.Count, false);
             return pile;
         }
@@ -641,7 +639,7 @@ internal static class ExtraDeckTopBarUi
             return core.DisplayRemainingExtraDeckCardCount.ToString();
 
         return core.IsCombatExtraDeckPreparedForDisplay
-            ? $"{core.DisplayRemainingExtraDeckCardCount}/{core.OwnedExtraDeckCardCount}"
+            ? $"{core.DisplayRemainingExtraDeckCardCount}/{core.DisplayExtraDeckTotal}"
             : core.OwnedExtraDeckCardCount.ToString();
     }
 

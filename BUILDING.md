@@ -17,6 +17,6 @@ $dotnet = (Get-Command dotnet).Source
 
 融合卡框、立绘边框、标题条、类型牌匾和稀有度 Shader 在运行时读取玩家游戏资源；源码和模组包不含这九项原版副本。独立融合预览须先加载合法安装的游戏 PCK。
 
-游玩请从 [v0.1.4 发布页](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) 下载 `ThermalVortex-v0.1.4.zip`。GitHub 自动生成的源码压缩包供开发使用。
+游玩请从 [v0.1.5 发布页](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.5) 下载 `ThermalVortex-v0.1.5.zip`。GitHub 自动生成的源码压缩包供开发使用。
 
 运行当前源码构建的模组需要另行安装 [BaseLib 3.4.10（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) 或更高版本，无需兼容助手。NuGet 恢复不会安装游戏前置。升级方法见[下载与安装](README.md#下载与安装)。

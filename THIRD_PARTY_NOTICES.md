@@ -2,7 +2,7 @@
 
 ## BaseLib
 
-当前源码依赖 **Alchyr** 制作的 **BaseLib v3.4.10 或更高版本**，用于提供《杀戮尖塔 2》模组所需的通用功能。自 v3.4.10 起，BaseLib 不再需要兼容助手（BaseLib Compatibility Helper）。武藤游戏 v0.1.4 独立包不含 BaseLib。
+当前源码依赖 **Alchyr** 制作的 **BaseLib v3.4.10 或更高版本**，用于提供《杀戮尖塔 2》模组所需的通用功能。自 v3.4.10 起，BaseLib 不再需要兼容助手（BaseLib Compatibility Helper）。武藤游戏 v0.1.5 独立包不含 BaseLib。
 
 - BaseLib v3.4.10 的安装文件为 `BaseLib.dll`、`BaseLib.json` 和 `BaseLib.pck`。
 - [下载 BaseLib v3.4.10 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) · [官方发布说明](https://github.com/Alchyr/BaseLib-StS2/releases/tag/v3.4.10)

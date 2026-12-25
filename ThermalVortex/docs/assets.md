@@ -17,11 +17,10 @@
 | 建筑师结尾立绘 | 入场保留原立绘；`ArchitectFirstResponsePatch` 接入首句选项，通过 `ArchitectFirstResponse.AwaitRevealThenAdvance` 在首次回应时调用 `ArchitectYamiRevealVfx.PlayAsync`，于黑幕下将本事件 `EmbeddedCombatRoom` 中武藤游戏的 `YugiSprite` 换为 `ending_visual_yami.png`。当前项目资源已换为用户提供的三张手持卡、另一手自然下垂版，经本地去背景并配准到既有地标。以人物实体高度、中心及鞋底对齐，保留朝向、对白锚点与收尾动作；缺图沿用原立绘。母图、设计要点与透明处理方法见[结尾立绘记录](../../outputs/ending_visual_yami/README.md)。 |
 | 建筑师暗游戏变身 | 首句仅显示“回应”或“另一个我……”一个按钮；点击后沿用原生按钮禁用流程并收起旧气泡，再播放一次全黑 0.25 秒 → 眼光淡入 0.25 秒 → 眼光脉动 0.30 秒 → 暗游戏显形 0.50 秒；动画结束才推进暗游戏回复，四组均采用此时序，后续对话不重复。`ending_visual_yami_eyes.png` 与整图均为 1536×1024、共用坐标并跟随 Sprite 变换及翻转。缺眼图或尺寸不符直接切换静态暗游戏并推进；完成、退出、异常及超时均清理黑幕并结束等待，场景退出后不再推进。立绘保留至收尾挡雷动作开始，不依赖积木完成度。 |
 | 建筑师胜利挡雷 | `ArchitectVictoryGuardPatch` 仅在结局 `TheArchitect.WinRun` 中准备，建筑师实际 `Attack` 触发之后同帧起手；`ArchitectVictoryGuardVfx` 使用 `images/charui/actions/victory_guard` 的八张原始透明帧及 `vfx/yugi_victory_guard/yugi_victory_guard.tscn`。当前采用 V3 居中紫金护罩；原生雷电接触罩面时锁定举手终帧、完整护罩和冲击亮闪，截住罩面以下雷电，替换身体火焰并保留一次原震屏。进入胜利结算时，主角、护罩与建筑师一起隐藏，真实退出时清理；详情见下节。 |
-| 选人背景 | `CharacterSelectFullArtPatch` 当前 `AnimatedBackgroundEnabled=false`，使用 `character_select_bg_yugi.png` 静态图。动态目录保留，但当前分支不启用。 |
+| 选人背景 | `CharacterSelectFullArtPatch` 当前 `AnimatedBackgroundEnabled=false`，使用 `character_select_bg_yugi.png` 静态图。多人读档组队页通过角色的 `CustomCharacterSelectBg` 加载 `scenes/screens/char_select/char_select_bg_yugi.tscn`，使用同一张静态图。动态目录保留，但当前分支不启用。 |
 | 能量计数器 | `Character/ThermalVortex.cs` 使用 `images/charui/energy_counter/layer_1.png` 至 `layer_5.png`；层序补丁恢复原场景顺序。详见[能量图标说明](../design/energy-icon-concepts/energy-icon-prompts.md)。 |
 | 卡面与行内能量图标 | `ThermalVortexCardPool`、`MillenniumColorlessCardPool` 使用 `images/charui/big_energy.png`、`images/charui/text_energy.png`，与战斗计数器分开加载。 |
-| 打击丢卡牌动作 | `MonsterPlayActionVfx` 使用 `images/charui/actions/monster_play/frame_000.png` 至 `frame_021.png`，仅玩家从手牌手动打出“打击”时播放一次，在释放点继续伤害结算。怪兽改用下述小魔法规则。 |
-| 角色受击动作 | `YugiNativeActionController` 使用 `images/charui/actions/ludo_native/hurt` 的原始透明PNG；仅敌方伤害经格挡、怪兽防护与生命损失修正后实际扣到角色生命时播放。完全格挡、怪兽全吸收与零掉血不播放，致死交由死亡表现。对照原生每次命中重新触发，从清晰护腹的 `frame_001` 起播；异常尾帧由 `frame_023` 保持替代，24个时间槽／30fps仍为0.8秒，最后0.1秒平滑接回待机。不排队或等待动画结束，与待机、施法和旧投放动作共用贴图控制。来源和时长依据见[受击素材接入记录](../../outputs/ludo_hurt_install_20260914/README.md)。 |
+| 角色受击动作 | `YugiNativeActionController` 使用 `images/charui/actions/ludo_native/hurt` 的原始透明PNG；仅敌方伤害经格挡、怪兽防护与生命损失修正后实际扣到角色生命时播放。完全格挡、怪兽全吸收与零掉血不播放，致死交由死亡表现。对照原生每次命中重新触发，从清晰护腹的 `frame_001` 起播；异常尾帧由 `frame_023` 保持替代，24个时间槽／30fps仍为0.8秒，最后0.1秒平滑接回待机。不排队或等待动画结束，与待机、施法共用贴图控制。来源和时长依据见[受击素材接入记录](../../outputs/ludo_hurt_install_20260914/README.md)。 |
 | 灰流丽特效 | `AshBlossomVfx` 使用 `images/vfx/ash_blossom` 的 96 帧，初始化时发起预载；加载失败有日志和相应分支，不能凭文件齐全断言效果播放成功。 |
 | 电子龙攻击命中 | `CyberDragonHitVfx` 使用 `images/vfx/cyber_dragon_hit/frame_000.png` 至 `frame_015.png` 的原始透明帧。电子龙及升级版通过原生攻击命中入口，在敌人的原受击锚点播放一次白蓝电弧，显示画布 280×280、总长 0.35 秒、末尾 0.10 秒淡出；不等待播放结束，不改变伤害与命中次数。加载失败沿用原受击特效。来源与接入说明见[电子龙攻击素材记录](../../outputs/cyber_dragon_hit_20260914/README.md)。 |
 | 艾克佐迪亚特殊胜利 | `ExodiaTorsoVfx` 使用 `images/vfx/exodia_special_win/summon_special_win.ogv`。来源为用户提供的 `summonspecialwin` 中 P4027 Spine 与时间轴，经用户再次剪辑后为 1280×720、30 fps、6.6 秒；独立声音采用 A 自然衔接版，剪口交叉淡化、尾音平滑收束。原角色动作与锁链保留，外围 Unity 光效适配到离线合成。详见下节。 |
@@ -41,7 +40,7 @@
 
 起手只发生在本次结局建筑师的实际 `SetAnimationTrigger("Attack")` 之后，准备时不显示动作。普通／快速等待分别跟随原生 0.5／0.25 秒，雷电仍使用原场景的五张纹理、位置和时间轴。`lightning_bridge.gd` 复制本次实例的动画资源，按最终罩面与原雷不透明像素的首次交点设置即时回调；当前素材两档均在雷电局部 0.066666670 秒接触，即名义起手后约 0.5667／0.3167 秒。终帧、完整护罩、实际雷截口亮闪和一次原震屏共用该触点。即时档不另加等待，有雷电画面时在接触处直接显示终态；原流程可能先进入结算。
 
-结局专属显示锁阻止待机、受击、旧投放与死亡召回覆盖挡雷姿态，保留原生生命、胜利记录、死亡 UI 清理和既有胜利结算跳转。人物及护罩在原 `Visuals` 内共同重挂；`ThermalVortexVictorySummaryPatch` 在打开胜利统计前统一隐藏玩家和敌人的显示层，主角、护罩与建筑师不出现在统计界面。挡雷终态保持到该切换点，不创建额外等待任务；真正退出、资源错误或结局异常时清理，未起手的准备在结局任务结束时释放。开场对白的攻击不准备这项演出。
+结局专属显示锁阻止待机、受击与死亡召回覆盖挡雷姿态，保留原生生命、胜利记录、死亡 UI 清理和既有胜利结算跳转。人物及护罩在原 `Visuals` 内共同重挂；`ThermalVortexVictorySummaryPatch` 在打开胜利统计前统一隐藏玩家和敌人的显示层，主角、护罩与建筑师不出现在统计界面。挡雷终态保持到该切换点，不创建额外等待任务；真正退出、资源错误或结局异常时清理，未起手的准备在结局任务结束时释放。开场对白的攻击不准备这项演出。
 
 制作源映射、共用生产场景与原生雷电预览见[胜利挡雷制作目录](../../outputs/yugi_victory_guard_20260915/README.md)。
 
@@ -104,7 +103,7 @@ PNG 在安装打包时会转换为 `.ctex` 并保留 `.png.import` 映射，包�
 
 核心卡片扭曲移植原反编译 Shader 的 UV 计算与颜色混合，卡面比例改为当前 340∶450 画布，透明边界使用原生卡框自身 alpha。材质曲线通过属性名 CRC32 低 28 位匹配恢复，保留关键帧和切线；旋转值按弧度使用，`_Scale` 放大采样坐标以使卡面收缩。Num 在放大采样坐标时同步补偿中心偏移，避免大量素材偏向画面角落。原粒子发射组件、完整绑定和曝光流程未恢复，外围旋涡与粒子按原贴图、层次和时间补建；音效事件对应的音频本体现从 MDPro3 资源包提取，由 C# 宿主同步播放亮牌、融合主段与收束声音，普通／快速模式分别保音调处理，即时模式跳过。声音跟随游戏主音量、音效音量及后台静音，演出结束或中断时停止。来源见[音效制作目录](../../outputs/vfx-audio/README.md)。
 
-单人演出在素材支付有效后、原生目标选择与正式打出之前播放。演出结束先撤掉遮罩，再交还原流程。联机与回放在确认入场后独立播放，卡牌结算按同步动作顺序继续。有专属登场动画的怪兽不重复长时间展示结果卡，仍由原卡牌入口播放专属动画。新场景加载或初始化失败时回退现有通用光环，视觉异常不改变卡牌结算；战斗退出则直接清理，不继续播放回退演出。
+单人、联机与回放均在素材支付有效后、原生目标选择与正式打出之前播放融合演出。演出结束先撤掉遮罩，再按原流程选择目标、打出怪兽并结算效果。有专属登场动画的怪兽不重复长时间展示结果卡，仍由原卡牌入口播放专属动画。新场景加载或初始化失败时回退现有通用光环，视觉异常不改变卡牌结算；战斗退出则直接清理，不继续播放回退演出。
 
 ### 资源来源与恢复边界
 
@@ -172,11 +171,11 @@ PNG 在安装打包时会转换为 `.ctex` 并保留 `.png.import` 映射，包�
 
 新角色动作直接来自用户提供的 `Downloads/待机`、`Downloads/单手魔法`、`Downloads/大魔法` PNG 原生 Alpha；没有沿用录屏或 MP4 的抠图遮罩。三段各25帧，待机保留7 fps（约3.57秒），两段施法均为16.666667 fps（1.5秒）。生产资源位于 `images/charui/actions/ludo_native/{idle,single,grand}`，统一768×614画布，`sequence.json`记录脚底锚点、人物高度、帧率和释放帧；控制器按旧静态立绘的鞋底位置和实际人物高度对齐。
 
-`YugiNativeActionController`在战斗人物创建后接管待机。角色动作由统一的内部动作分配器按所属玩家从手牌手动打出的首次结算分配。非额外怪兽使用单手小魔法，额外卡组怪兽即使临时经过手牌也不触发角色动作。18张非怪兽牌使用双手大魔法。“打击”使用原丢卡牌动作，其余非怪兽牌无角色动作。禁忌的圣杯（`ForbiddenChalice`）和无限泡影（`InfiniteImpermanence`）不绑定通用施法。当前分配见 [YugiCardActionVfx](../ThermalVortexCode/Vfx/YugiCardActionVfx.cs)。
+`YugiNativeActionController`在战斗人物创建后接管待机。角色动作由统一的内部动作分配器按所属玩家从手牌手动打出的首次结算分配。非额外怪兽使用单手小魔法，额外卡组怪兽即使临时经过手牌也不触发角色动作。18张非怪兽牌使用双手大魔法。“打击”等其余非怪兽牌不触发角色动作。“打击”直接结算伤害，保留目标身上的斩击特效。禁忌的圣杯（`ForbiddenChalice`）和无限泡影（`InfiniteImpermanence`）不绑定通用施法。当前分配见 [YugiCardActionVfx](../ThermalVortexCode/Vfx/YugiCardActionVfx.cs)。
 
 无限泡影采用[浮世绘泡中虎卡图、虎爪和两段音效](../../outputs/yugi-art-workshop/infinite-impermanence/ukiyo-production/README.md)。能力生效时，泡膜用 0.10 秒圈住目标的实际意图图标。只有该能力确实无效行动时，虎爪才在原位置划破泡膜，浪花在 0.30 秒内收净。两段分别播放 `audio/vfx/infinite_impermanence_seal.ogg` 和 `audio/vfx/infinite_impermanence_break.ogg`，均不等待动画结束。绘制场景位于 `vfx/infinite_impermanence/`。
 
-小／大魔法分别在第5、12帧解锁牌效，画面与声音继续收尾再回待机；死者苏生（`MonsterReborn`）在选定有效回收目标后播放大魔法，身前的手影在释放时触及十字星。未播放大魔法时，短版触星与回手同时进行。自动打出、自动召唤、变身、返场不触发角色动作；千年十字只播放自身的大魔法，自动召出的幻之召唤神不追加角色动作。同次出牌的复制效果、多段伤害与重复结算不重播。丢卡牌动作通过暂停租约共存，卡牌与怪兽自身的特效、声音及现有结算时序保留。
+小／大魔法分别在第5、12帧解锁牌效，画面与声音继续收尾再回待机；死者苏生（`MonsterReborn`）在选定有效回收目标后播放大魔法，身前的手影在释放时触及十字星。未播放大魔法时，短版触星与回手同时进行。自动打出、自动召唤、变身、返场不触发角色动作；千年十字只播放自身的大魔法，自动召出的幻之召唤神不追加角色动作。同次出牌的复制效果、多段伤害与重复结算不重播。卡牌与怪兽自身的特效、声音和结算时序保持不变。
 
 死者苏生大小卡图采用 [G · 一线生机](../../outputs/yugi-art-workshop/monster-reborn/round2/art/G.png)。仅本地玩家成功回手且牌面可见时，白色笔锋追随该牌。激流葬沿用原卡图，每次发动只起一道横浪，在敌阵处碎开，实际扣血的可见怪兽槽另溅水花。两段演出均不额外等待。专属音效为 `audio/vfx/monster_reborn.ogg` 和 `audio/vfx/torrential_tribute.ogg`，分别从触星和起浪时播放，见[音效合成脚本](../../outputs/yugi-art-workshop/monster-reborn/vfx-sound/synthesize.py)。
 
@@ -184,7 +183,7 @@ PNG 在安装打包时会转换为 `.ctex` 并保留 `.png.import` 映射，包�
 
 ## 时空召回死亡退场
 
-`YugiNativeActionController` 在原生死亡入口接管角色，使用 `images/charui/actions/ludo_native/death` 中用户提供的 36 张身体动作和裂缝 004–028 共 25 张原生透明 PNG。前 8 帧的生成式放大通过显示比例校正；原图不重绘、不抠图。召回演出 2.1 秒，人物绘制在裂缝前方，裁切线位于左侧裂缘边带的右侧内缘，越过后由透明裁切露出场景背景，末段收掉零散残片，人物完全隐藏后才关闭裂缝。局部光效包括人物朝向裂缝的紫色边缘受光、沿弧线吸入的紫金粒子，以及闭合瞬间的金白亮点，均按同一播放时钟在 2.1 秒内结束。整队战败时，`YugiGameOverDeathAnimationPatch` 等原生死亡界面的红色背景过渡完成后播放召回，再继续原版死亡标题和按钮；队友单独死亡保留原入口播放；建筑师胜利挡雷演出有效时由举手护罩接管，不播放召回。死亡终态阻止待机、受击、施法及旧投放恢复人物；凤凰阻死不进入此流程，真实复活恢复显示。生产与独立预览共用 `vfx/yugi_death_recall/yugi_death_recall.tscn`。素材、预览、验证范围见[死亡退场制作记录](../../outputs/yugi_death_recall_20260914/README.md)。
+`YugiNativeActionController` 在原生死亡入口接管角色，使用 `images/charui/actions/ludo_native/death` 中用户提供的 36 张身体动作和裂缝 004–028 共 25 张原生透明 PNG。前 8 帧的生成式放大通过显示比例校正；原图不重绘、不抠图。召回演出 2.1 秒，人物绘制在裂缝前方，裁切线位于左侧裂缘边带的右侧内缘，越过后由透明裁切露出场景背景，末段收掉零散残片，人物完全隐藏后才关闭裂缝。局部光效包括人物朝向裂缝的紫色边缘受光、沿弧线吸入的紫金粒子，以及闭合瞬间的金白亮点，均按同一播放时钟在 2.1 秒内结束。整队战败时，`YugiGameOverDeathAnimationPatch` 等原生死亡界面的红色背景过渡完成后播放召回，再继续原版死亡标题和按钮；队友单独死亡保留原入口播放；建筑师胜利挡雷演出有效时由举手护罩接管，不播放召回。死亡终态阻止待机、受击和施法恢复人物；凤凰阻死不进入此流程，真实复活恢复显示。生产与独立预览共用 `vfx/yugi_death_recall/yugi_death_recall.tscn`。素材、预览、验证范围见[死亡退场制作记录](../../outputs/yugi_death_recall_20260914/README.md)。
 
 ## 独立 Godot 动画工具
 

@@ -7,8 +7,7 @@ using MegaCrit.Sts2.Core.Models;
 
 namespace ThermalVortex.ThermalVortexCode.Vfx;
 
-// One controller owns the live sprite. Legacy monster throws borrow it through
-// a lease, so their timers cannot race the native idle/cast/hurt frame updates.
+// Each actor owns its action clock and pose.
 internal partial class YugiNativeActionController : Node
 {
     private const string ControllerName = "YugiNativeActions";
@@ -25,13 +24,12 @@ internal partial class YugiNativeActionController : Node
     private bool _ownsSprite;
     private bool _disabled;
     private bool _victoryGuardActive;
-    private int _externalLeases;
     private Sequence _idle;
     private Sequence _hurt;
     private object _hurtCombat;
     private Sequence _cast;
     private bool _singleHandCast;
-    internal bool HoldingCardFan => _externalLeases == 0 && _current != null
+    internal bool HoldingCardFan => _current != null
         && (_current == _idle || (_current == _cast && _singleHandCast));
     private object _castCombat;
     private Sequence _current;
@@ -101,23 +99,17 @@ internal partial class YugiNativeActionController : Node
         }
     }
 
-    internal static IDisposable SuspendForExternal(Sprite2D sprite) =>
-        sprite?.GetNodeOrNull<YugiNativeActionController>(ControllerName)?.BorrowSprite();
-
     internal static bool TakeVictoryGuard(Sprite2D sprite)
     {
         var controller = sprite?.GetNodeOrNull<YugiNativeActionController>(ControllerName);
         if (controller is null || controller.DeathLocked || controller._victoryGuardActive)
             return false;
-        // Claim ownership before interrupting callbacks that would restore idle.
         controller._victoryGuardActive = true;
         try
         {
-            MonsterPlayActionVfx.Interrupt(sprite);
             controller.StopCast(true, resumeIdle: false);
             controller.StopHurt(resumeIdle: false);
             controller.ClearHurtRecovery();
-            controller._externalLeases = 0;
             controller._current = null;
             controller._ownsSprite = false;
             return true;
@@ -171,10 +163,9 @@ internal partial class YugiNativeActionController : Node
         if (_victoryGuardActive)
             return;
         // Death owns its clock even after the combat manager declares a loss.
-        // It must run before the live-action and external-lease early exits.
         if (UpdateDeath(delta))
             return;
-        if (_disabled || !_captured || _externalLeases > 0)
+        if (_disabled || !_captured)
             return;
         try
         {
@@ -254,7 +245,7 @@ internal partial class YugiNativeActionController : Node
     internal bool TryGetSealAnchor(out Vector2 foot, out Vector2 unit, out bool casting)
     {
         foot = unit = Vector2.Zero;
-        casting = _cast != null || _externalLeases > 0;
+        casting = _cast != null;
         if (!_captured || !CanAnimate() || _sprite.Scale.X == 0 || _sprite.Scale.Y == 0)
             return false;
         var ratio = _staticScale / _sprite.Scale;
@@ -269,10 +260,6 @@ internal partial class YugiNativeActionController : Node
             return false;
         try
         {
-            // Cancel the old throw before it can restore its saved texture.
-            MonsterPlayActionVfx.Interrupt(_sprite);
-            if (_externalLeases > 0)
-                return false;
             // A hurt reaction interrupts the visual, not the card's gameplay.
             // Report the already-started cast as presented to avoid replaying
             // a fallback cast on top of this reaction.
@@ -299,7 +286,7 @@ internal partial class YugiNativeActionController : Node
         _hurtCombat = null;
         if (!wasActive)
             return;
-        if (resumeIdle && _externalLeases == 0 && CanAnimate())
+        if (resumeIdle && CanAnimate())
             StartIdle();
         else
         {
@@ -310,9 +297,9 @@ internal partial class YugiNativeActionController : Node
 
     private Task<bool> BeginCast(string action)
     {
-        if (_disabled || !_captured || _externalLeases > 0
+        if (_disabled || !_captured
             || (_completion is not null && !_completion.Task.IsCompleted)
-            || !CanAnimate() || (action != "single" && action != "grand"))
+            || !CanAnimate() || action is not ("single" or "grand"))
             return Task.FromResult(false);
         try
         {
@@ -338,29 +325,6 @@ internal partial class YugiNativeActionController : Node
             StopCast(false);
             return Task.FromResult(false);
         }
-    }
-
-    private IDisposable BorrowSprite()
-    {
-        if (DeathLocked || _victoryGuardActive)
-            return null;
-        if (_externalLeases++ == 0)
-        {
-            StopCast(false, resumeIdle: false);
-            StopHurt(resumeIdle: false);
-            RestoreStatic();
-            _current = null;
-        }
-        return new SpriteLease(this);
-    }
-
-    private void ReturnSprite()
-    {
-        if (_externalLeases <= 0)
-            return;
-        _externalLeases--;
-        if (_externalLeases == 0 && !_disabled && IsInsideTree() && CanAnimate())
-            StartIdle();
     }
 
     private void CaptureStatic()
@@ -412,7 +376,7 @@ internal partial class YugiNativeActionController : Node
     {
         if (DeathLocked)
             return;
-        if (_idle is not null && _externalLeases == 0 && !_disabled)
+        if (_idle is not null && !_disabled)
             SetSequence(_idle);
         else
         {
@@ -482,7 +446,7 @@ internal partial class YugiNativeActionController : Node
         {
             if (previous is not null)
             {
-                if (resumeIdle && _externalLeases == 0 && CanAnimate())
+                if (resumeIdle && CanAnimate())
                     StartIdle();
                 else
                 {
@@ -623,18 +587,6 @@ internal partial class YugiNativeActionController : Node
         {
             foreach (var frame in Frames)
                 frame.Dispose();
-        }
-    }
-
-    private sealed class SpriteLease(YugiNativeActionController owner) : IDisposable
-    {
-        private YugiNativeActionController _owner = owner;
-        public void Dispose()
-        {
-            var current = _owner;
-            _owner = null;
-            if (GodotObject.IsInstanceValid(current))
-                current.ReturnSprite();
         }
     }
 }

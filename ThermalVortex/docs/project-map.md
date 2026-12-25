@@ -41,7 +41,7 @@
 | [Patches](../ThermalVortexCode/Patches) | 将模组规则接入原生流程：牌池与奖励、怪兽承伤和离场、卡牌预览与升级、UI、敌人行为、角色图像以及具体牌的事件时机。阅读一张牌时需同时检查相关补丁。 |
 | [Commands](../ThermalVortexCode/Commands) | `ThermalVortexCommandCompat` 封装与当前游戏命令签名的兼容调用。 |
 | [Extensions](../ThermalVortexCode/Extensions) | 资源路径和卡图分辨率作用域。 |
-| [Vfx](../ThermalVortexCode/Vfx) | 各牌特效、怪兽投放动作、玩家受击等视觉节点；既有帧图片，也有代码生成的表现。 |
+| [Vfx](../ThermalVortexCode/Vfx) | 各牌特效、施法、玩家受击等视觉节点；既有帧图片，也有代码生成的表现。 |
 | [Potions](../ThermalVortexCode/Potions) | [怪兽场药水](../ThermalVortexCode/Potions/MonsterFieldPotions.cs)实现军令药水、电子终焉和封印千年的宝物。角色所属的[专属药水池](../ThermalVortexCode/Character/ThermalVortexPotionPool.cs)负责接入。 |
 | [Diagnostics](../ThermalVortexCode/Diagnostics) | `ITaskProbe`、上下文、单次会话宿主及结果结构。只在相应会话标记存在时运行探针。 |
 

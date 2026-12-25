@@ -4,36 +4,31 @@
 
 模组包含 **126 张角色相关卡牌**，其中 **7 张为多人限定**。开局前可以自定义奖励候选池，决定这局冒险有机会获得哪些牌。
 
-**[下载武藤游戏 v0.1.4](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip)** · [下载 BaseLib 3.4.10（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
+**[下载武藤游戏 v0.1.5](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.5/ThermalVortex-v0.1.5.zip)** · [下载 BaseLib 3.4.10（官方 ZIP）](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) · [安装步骤](#下载与安装) · [历史版本](https://github.com/shamumumu/ThermalVortex-Mod/releases)
 
-## v0.1.4 更新重点
+## v0.1.5 更新重点
 
-「无限泡影」有了专属演出。能力生效时，泡膜会包住敌人的意图图标。等到敌人的行动被无效时，虎爪才会划破泡膜。封印和破裂各有一段音效。
+**联机时，怪兽栏和教程按钮移到队友头像右侧。** 悬停预览会避开队友信息。打开「千年积木手册」，可以分三步查看融合示例，牌组计数和怪兽生命值会保持在同一行。
 
-「无限泡影」「落穴」和下列四张牌都换了新卡图。这四张牌的中英文名称也已更新，卡牌效果和数值不变。
+- 多人读档大厅补上了角色背景。火堆「祈祷」在按钮、头顶气泡和确认选择时使用同一图标。
+- 联机和回放时，先播放融合演出，再选择目标并结算怪兽效果。
+- 「挚爱永恒」送出的临时额外牌会显示本场使用状态，战斗结束后不会加入永久牌组。
+- 「千年积木」升级后仍会在回合开始时取回「融合」，打出「融合」后也会回手。
+- 「打击」取消了角色甩牌动作，保留命中时的斩击特效。
 
-| [v0.1.3](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.3) 旧名 | v0.1.4 新名 |
-|---|---|
-| 断路护符兽 | 烬翼蛾 |
-| 休眠磁场兽 | 缄默修女 |
-| 教导的惩罚 | 冥界的天秤 |
-| 旧神 努茨 | 陨星女神 努茨 |
-
-[完整更新说明与 SHA-256 校验文件](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4) · [对比 v0.1.3 和 v0.1.4 源码](https://github.com/shamumumu/ThermalVortex-Mod/compare/v0.1.3...v0.1.4)
+[完整更新说明与 SHA-256 校验文件](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.5) · [对比 v0.1.4 和 v0.1.5 源码](https://github.com/shamumumu/ThermalVortex-Mod/compare/v0.1.4...v0.1.5) · [v0.1.4 新旧卡名对照](https://github.com/shamumumu/ThermalVortex-Mod/releases/tag/v0.1.4)
 
 ## 下载与安装
 
-适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。武藤游戏与 BaseLib 分开下载。**BaseLib 3.4.10 及以上版本不再需要兼容助手（BaseLib Compatibility Helper）。**
+适用于 Windows Steam 版《杀戮尖塔 2》**0.114.0 或更高版本**。武藤游戏 v0.1.5 需要 **BaseLib 3.4.10 或更高版本**。两者分开下载，无需兼容助手（BaseLib Compatibility Helper）。
 
 1. 退出游戏。在 Steam 库中右键《杀戮尖塔 2》，选择「管理 → 浏览本地文件」打开游戏根目录。
 2. **从 BaseLib 3.4.8 或 3.4.9 升级**时，先将旧版 BaseLib 和配套的 `BaseLibCompatibilityHelper.dll`、`BaseLibCompatibilityHelper.json` 一起移到 `mods` 目录外备份。只覆盖同名文件会留下旧助手。
 3. **安装 BaseLib** 时，将 [BaseLib 3.4.10 官方 ZIP](https://github.com/Alchyr/BaseLib-StS2/releases/download/v3.4.10/BaseLib.v3.4.10.zip) 中的 `BaseLib.dll`、`BaseLib.json` 和 `BaseLib.pck` 解压到 `mods/BaseLib/`。已有 3.4.10 或更高版本时跳过此步。
-4. **安装武藤游戏** 时，将 [ThermalVortex-v0.1.4.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.4/ThermalVortex-v0.1.4.zip) 里的 `ThermalVortex` 文件夹放入 `mods`。升级前先将旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份。
+4. **安装武藤游戏** 时，将 [ThermalVortex-v0.1.5.zip](https://github.com/shamumumu/ThermalVortex-Mod/releases/download/v0.1.5/ThermalVortex-v0.1.5.zip) 里的 `ThermalVortex` 文件夹放入 `mods`。升级前先将旧的 `mods/ThermalVortex` 移到 `mods` 目录外备份。
 5. 确认文件路径为 `游戏根目录/mods/ThermalVortex/ThermalVortex.dll`。启动游戏，按提示启用 BaseLib 和武藤游戏，在角色选择界面选择「武藤游戏」。
 
 联机参与者请使用相同的游戏、武藤游戏和 BaseLib 版本。
-
-> 当前源码构建的模组要求 BaseLib **3.4.10 或更高版本**。已发布的 v0.1.4 安装包仍声明最低版本为 3.4.8。若暂时保留 BaseLib 3.4.8 或 3.4.9，请保留该版本配套的兼容助手。
 
 ## 怪兽场
 

@@ -23,10 +23,6 @@ internal partial class YugiNativeActionController
     private bool DeathLocked => _deathState != DeathVisualState.None;
     internal static bool MovingVisualsToGameOver { get; set; }
 
-    internal static bool IsDeathLocked(Sprite2D sprite) => GodotObject.IsInstanceValid(sprite)
-        && sprite.GetNodeOrNull<YugiNativeActionController>(ControllerName) is { } controller
-        && (controller.DeathLocked || controller._victoryGuardActive);
-
     // A party defeat must reach the native game-over transition before the
     // recall starts. Only deaths outside that screen hold the command here.
     internal static Task GetDeathCompletion(Creature creature)
@@ -107,8 +103,7 @@ internal partial class YugiNativeActionController
         ProcessMode = ProcessModeEnum.Always;
         try
         {
-            // Freeze the actual current texture before a cast disposal or the
-            // legacy throw's synchronous restoration can release/change it.
+            // The recall is a sibling of the actor, so include its transform.
             var initialTransform = GetPixelTransform(_sprite);
             var foot = _staticFoot;
             if (_sprite.FlipH)
@@ -127,8 +122,6 @@ internal partial class YugiNativeActionController
                 _deathResources.InitialTexture = ImageTexture.CreateFromImage(initialImage);
             }
 
-            // Set the lock first: returning a borrowed sprite may otherwise
-            // restart idle. Interrupt completes its old restoration synchronously.
             CancelLiveActionsForDeath();
 
             var config = _deathResources.Load();
@@ -161,20 +154,15 @@ internal partial class YugiNativeActionController
     private void CancelLiveActionsForDeath()
     {
         // Each cleanup runs even if an earlier resource/texture was disposed.
-        try { MonsterPlayActionVfx.Interrupt(_sprite); }
+        try { StopCast(true, resumeIdle: false); }
         finally
         {
-            try { StopCast(true, resumeIdle: false); }
+            try { StopHurt(resumeIdle: false); }
             finally
             {
-                try { StopHurt(resumeIdle: false); }
-                finally
-                {
-                    ClearHurtRecovery();
-                    _externalLeases = 0;
-                    _current = null;
-                    _ownsSprite = true;
-                }
+                ClearHurtRecovery();
+                _current = null;
+                _ownsSprite = true;
             }
         }
     }

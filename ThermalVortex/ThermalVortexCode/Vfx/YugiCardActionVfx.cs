@@ -1,4 +1,3 @@
-using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
@@ -12,8 +11,7 @@ internal static class YugiCardActionVfx
     {
         None,
         Single,
-        Grand,
-        ThrowCard
+        Grand
     }
 
     internal static async Task BeforeCardPlayed(Creature actor, CardPlay play)
@@ -23,16 +21,7 @@ internal static class YugiCardActionVfx
         if (card is MonsterReborn)
             return;
 
-        var action = ResolveAction(actor, card, play);
-        if (action == CardAction.ThrowCard)
-        {
-            await ThermalVortexCombatVfx.PlaySafeAsync(
-                nameof(MonsterPlayActionVfx),
-                () => MonsterPlayActionVfx.PlayAsync(actor));
-            return;
-        }
-
-        await PlayCast(card, play, action);
+        await PlayCast(card, play, ResolveAction(actor, card, play));
     }
 
     internal static Task<bool> PlaySelectedCast(CardModel card, CardPlay play) =>
@@ -65,7 +54,6 @@ internal static class YugiCardActionVfx
                 or MacroCosmos or MillenniumCross or MirrorForce
                 or SolemnJudgment => CardAction.Grand,
             MonsterCard => CardAction.Single,
-            Strike => CardAction.ThrowCard,
             _ => CardAction.None
         };
     }
@@ -78,23 +66,8 @@ internal static class YugiCardActionVfx
             CardAction.Grand => "grand",
             _ => null
         };
-        if (sequence is null)
-            return Task.FromResult(false);
-
-        try
-        {
-            // Strike unlocks its effect before its throw recovery ends. Release
-            // that sprite lease so a quick following cast is not skipped.
-            var sprite = card.Owner?.Creature?.GetCreatureNode()?.Visuals?
-                .FindChild("YugiSprite", true, false) as Sprite2D;
-            if (sprite is not null)
-                MonsterPlayActionVfx.Interrupt(sprite);
-        }
-        catch (Exception exception)
-        {
-            MainFile.Logger.Info("Yugi throw handoff unavailable: " + exception.Message);
-        }
-
-        return YugiNativeActionController.PlayAsync(card, play, sequence);
+        return sequence is null
+            ? Task.FromResult(false)
+            : YugiNativeActionController.PlayAsync(card, play, sequence);
     }
 }

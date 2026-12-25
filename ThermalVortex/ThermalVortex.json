@@ -3,7 +3,7 @@
   "name": "武藤游戏",
   "author": "Codex",
   "description": "围绕怪兽召唤、场上怪兽与额外牌组特殊召唤构筑的武藤游戏自定义角色。",
-  "version": "v0.1.4",
+  "version": "v0.1.5",
   "min_game_version": "0.114.0",
   "has_pck": true,
   "has_dll": true,

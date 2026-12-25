@@ -13,7 +13,6 @@ using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.HoverTips;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -67,6 +66,9 @@ public class ThermalVortexCore : ThermalVortexRelic
     private List<ExtraDeckEntry> _ownedExtraDeck = [new(typeof(Detonation), 0)];
     private string _ownedExtraDeckLoadFailure;
     private List<ExtraDeckEntry> _extraDeck = [];
+    // Keep gifts visible as used while their combat entry is outside the deck.
+    // Only _ownedExtraDeck participates in saves and permanent card selection.
+    private Dictionary<long, ExtraDeckEntry> _combatOnlyDeckView = [];
     private Dictionary<XyzMonsterCard, ExtraDeckReturnState> _trackedExtraDeckSummons = new(new ReferenceComparer<XyzMonsterCard>());
     private Dictionary<XyzMonsterCard, ExtraDeckIdentity> _physicalExtraDeckIdentities = new(new ReferenceComparer<XyzMonsterCard>());
     private ConditionalWeakTable<XyzMonsterCard, ExtraDeckIdentity> _previewExtraDeckIdentities = new();
@@ -204,8 +206,10 @@ public class ThermalVortexCore : ThermalVortexRelic
     public bool CanPrepareFutureFusion(int maximumMaterials) => CanFutureFusionSummon(maximumMaterials);
     public IReadOnlyList<CardModel> OwnedExtraDeckPreviewCards => CreatePreviewCards(_ownedExtraDeck);
     public IReadOnlyList<CardModel> RemainingExtraDeckPreviewCards => CreatePreviewCards(_extraDeck);
-    internal IReadOnlyList<CardModel> OwnedExtraDeckViewCards => CreateOwnedExtraDeckViewCards();
+    internal IReadOnlyList<CardModel> ExtraDeckViewCards => CreateExtraDeckViewCards();
     internal int OwnedExtraDeckCardCount => _ownedExtraDeck.Count;
+    internal int DisplayExtraDeckTotal => _ownedExtraDeck.Count
+        + (IsCombatExtraDeckPrepared() ? _combatOnlyDeckView.Count : 0);
     internal bool IsGiftCombatExtraDeck => _isGiftCombatExtraDeck;
     internal int DisplayRemainingExtraDeckCardCount => IsCombatExtraDeckPrepared()
         ? _extraDeck.Count
@@ -246,6 +250,7 @@ public class ThermalVortexCore : ThermalVortexRelic
         // starting extra deck.
         _ownedExtraDeck = _ownedExtraDeck.Select(entry => entry.CloneOwned()).ToList();
         _extraDeck = _extraDeck.Select(entry => entry.Clone()).ToList();
+        _combatOnlyDeckView = _combatOnlyDeckView.ToDictionary(pair => pair.Key, pair => pair.Value.Clone());
         _rewardPoolDefinition = (_rewardPoolDefinition ?? RewardPoolDefinition.Standard).Clone();
         // The model clone also retains the immutable unreadable save string.
         // The load state, contribution, and metadata marker are value fields and
@@ -306,6 +311,7 @@ public class ThermalVortexCore : ThermalVortexRelic
         ExtraDeckPackPurchasesSave = source.ExtraDeckPackPurchasesSave;
         _extraDeck.Clear();
         _extraDeck.AddRange(source._extraDeck.Select(entry => entry.Clone()));
+        _combatOnlyDeckView = source._combatOnlyDeckView.ToDictionary(pair => pair.Key, pair => pair.Value.Clone());
         _extraDeckCombat = source._extraDeckCombat;
         _nextCombatEntryId = source._nextCombatEntryId;
         _trackedExtraDeckSummons.Clear();
@@ -587,6 +593,7 @@ public class ThermalVortexCore : ThermalVortexRelic
 
         target.EnsureCombatEntryIdentity(gift);
         target._extraDeck.Add(gift);
+        target._combatOnlyDeckView[gift.CombatEntryId] = gift;
         return true;
     }
 
@@ -642,6 +649,7 @@ public class ThermalVortexCore : ThermalVortexRelic
     private void ClearCombatExtraDeck()
     {
         _extraDeck.Clear();
+        _combatOnlyDeckView.Clear();
         _trackedExtraDeckSummons.Clear();
         _physicalExtraDeckIdentities.Clear();
         _previewExtraDeckIdentities.Clear();
@@ -1288,23 +1296,15 @@ public class ThermalVortexCore : ThermalVortexRelic
         Func<bool> isOperationValid)
     {
         using var placement = MonsterFieldService.ReservePlacement(summon);
-        var playAfterCommit = RunManager.Instance?.NetService?.Type
-            is NetGameType.Host or NetGameType.Client or NetGameType.Replay;
-        Task Present() => ThermalVortexCombatVfx.PlaySafeAsync(
+        // Playing the monster also resolves its own animation and damage.
+        await ThermalVortexCombatVfx.PlaySafeAsync(
             nameof(FusionSummonVfx),
             () => FusionSummonVfx.PlayAsync(summon, materialVisuals, preferredTarget));
-
-        if (!playAfterCommit)
-            await Present();
 
         if (!isOperationValid())
             return false;
 
-        var played = await PlayReservedSummonedXyz(ctx, summon, entry, preferredTarget);
-        if (played && playAfterCommit)
-            _ = Present();
-
-        return played;
+        return await PlayReservedSummonedXyz(ctx, summon, entry, preferredTarget);
     }
 
     private async Task<bool> PlayReservedSummonedXyz(
@@ -1610,10 +1610,24 @@ public class ThermalVortexCore : ThermalVortexRelic
     private IEnumerable<ExtraDeckEntry> GetDisplayRemainingExtraDeck() =>
         IsCombatExtraDeckPrepared() ? _extraDeck : _ownedExtraDeck;
 
-    internal bool IsOwnedExtraDeckEntryAvailableForDisplay(int index) =>
-        index >= 0
-        && index < _ownedExtraDeck.Count
-        && (!IsCombatExtraDeckPrepared() || _extraDeck.Any(entry => entry.OwnedEntryIndex == index));
+    internal bool TryGetExtraDeckViewUsage(XyzMonsterCard card, out bool used)
+    {
+        var index = card.ExtraDeckViewOwnedEntryIndex;
+        if (index >= 0 && index < _ownedExtraDeck.Count)
+        {
+            used = IsCombatExtraDeckPrepared() && !_extraDeck.Any(entry => entry.OwnedEntryIndex == index);
+            return true;
+        }
+
+        used = false;
+        if (!_previewExtraDeckIdentities.TryGetValue(card, out var identity)
+            || !ReferenceEquals(identity.Combat, _extraDeckCombat)
+            || !_combatOnlyDeckView.ContainsKey(identity.EntryId))
+            return false;
+
+        used = !IsCurrentConsumeChoice(card);
+        return true;
+    }
 
     private bool IsCombatExtraDeckPrepared()
     {
@@ -2321,7 +2335,10 @@ public class ThermalVortexCore : ThermalVortexRelic
             return;
 
         var insertIndex = Math.Clamp(index, 0, _extraDeck.Count);
-        _extraDeck.Insert(insertIndex, entry.Clone());
+        var restored = entry.Clone();
+        _extraDeck.Insert(insertIndex, restored);
+        if (restored.OwnedEntryIndex < 0)
+            _combatOnlyDeckView[restored.CombatEntryId] = restored;
     }
 
     private static bool IsExtraDeckReturnPile(PileType pileType) =>
@@ -2343,7 +2360,7 @@ public class ThermalVortexCore : ThermalVortexRelic
         }
     }
 
-    private IReadOnlyList<CardModel> CreateOwnedExtraDeckViewCards()
+    private IReadOnlyList<CardModel> CreateExtraDeckViewCards()
     {
         var owner = TryGetOwner();
         var cards = new List<CardModel>();
@@ -2355,6 +2372,13 @@ public class ThermalVortexCore : ThermalVortexRelic
 
             card.ExtraDeckViewOwnedEntryIndex = index;
             cards.Add(card);
+        }
+
+        if (IsCombatExtraDeckPrepared())
+        {
+            foreach (var entry in _combatOnlyDeckView.Values)
+                if (CreateXyzMonsterPreview(entry, owner) is { } card)
+                    cards.Add(card);
         }
 
         return cards;
